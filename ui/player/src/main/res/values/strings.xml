@@ -1,0 +1,20 @@
+<resources>
+    <string name="app_name">Aura Media Player</string>
+    <string name="switch_to_full_space">Enter Full Space</string>
+    <string name="open_video">Open video</string>
+    <string name="empty_video">Choose a video from your device</string>
+    <string name="error_audio_codec">This file’s audio codec is unsupported.</string>
+    <string name="seek_video">Seek video</string>
+    <string name="play">Play</string>
+    <string name="pause">Pause</string>
+    <string name="replay">Replay</string>
+    <string name="back_ten">−10 sec</string>
+    <string name="forward_ten">+10 sec</string>
+    <string name="done">Done</string>
+    <string name="audio_tracks">Audio tracks</string>
+    <string name="subtitle_tracks">Subtitle tracks</string>
+    <string name="subtitles_off">Off</string>
+    <string name="audio_auto">Automatic</string>
+    <string name="no_tracks">No tracks of this type in this video</string>
+    <string name="music">Music</string>
+</resources>

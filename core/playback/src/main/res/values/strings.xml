@@ -1,0 +1,5 @@
+<resources>
+    <string name="untitled_video">Local video</string>
+    <string name="error_open_video">This file couldn’t be opened. Select it again or try another file.</string>
+    <string name="error_playback">This video couldn’t be played. The file may be damaged or use an unsupported codec.</string>
+</resources>

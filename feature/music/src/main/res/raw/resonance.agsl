@@ -1,0 +1,149 @@
+uniform float2 size;
+uniform float time;
+uniform float4 audio;
+uniform float3 contour;
+uniform float surround;
+uniform float sceneId;
+uniform float zoom;
+
+const float TAU = 6.2831853;
+float hash(float2 p) {
+    float3 q = fract(float3(p.xyx) * float3(.1031, .1030, .0973));
+    q += dot(q, q.yzx + 33.33);
+    return fract((q.x + q.y) * q.z);
+}
+
+float stars(float3 ray, float density) {
+    float3 a = abs(ray);
+    float2 uv = a.z >= max(a.x, a.y) ? ray.xy / a.z :
+                (a.y >= a.x ? ray.xz / a.y + 7.0 : ray.zy / a.x + 13.0);
+    float2 cell = floor(uv * density);
+    float seed = hash(cell);
+    float2 offset = float2(seed, hash(cell + 19.71)) * .72 + .14;
+    float d = length(fract(uv * density) - offset);
+    return (1.0 - smoothstep(.015, .15, d)) * smoothstep(.65, .99, seed);
+}
+
+float3 sky(float3 ray) {
+    float dust = sin(ray.x * 8.0 + ray.z * 3.0) * .055
+               + sin(ray.z * 18.0 - ray.x * 5.0) * .025;
+    float latitude = ray.y - ray.x * .27 + dust;
+    float mist = exp(-6.0 * abs(latitude));
+    float grain = .48 + .24 * sin(ray.x * 22.0 + sin(ray.z * 17.0))
+                      + .18 * sin(ray.z * 31.0 + ray.y * 13.0);
+    float points = stars(ray, 78.0) + .38 * stars(ray, 154.0);
+    return float3(.007, .009, .026)
+         + mist * grain * mix(float3(.05,.09,.21), float3(.18,.054,.13), .5 + .5 * ray.x)
+         + points * float3(.68,.83,1.0) * (.7 + .7 * audio.z);
+}
+
+float filament(float distanceToWire, float width) {
+    float d = distanceToWire / width;
+    return 1.0 / (1.0 + d * d);
+}
+
+// Rebuild a rounded waveform from its harmonics so the contour flows instead of
+// jumping between the unrelated phases of adjacent decoder buffers.
+float waveShape(float angle, float phase) {
+    return .54 * contour.x * sin(angle * 2.0 + phase)
+         + .32 * contour.y * sin(angle * 4.0 - phase * .7)
+         + .18 * contour.z * sin(angle * 6.0 + phase * .46);
+}
+
+// The eye travels along a cylinder. Its intersections are continuous across the
+// panorama seam and behind the listener, including when a gate passes the eye.
+float3 tunnel(float3 ray, float flight) {
+    float radius = 2.4 / max(zoom, .45);
+    float speed = sceneId < 1.5 ? 1.35 : 1.05;
+    float z = flight * speed;
+    float travel = radius * inversesqrt(max(.00001, dot(ray.xy, ray.xy)));
+    float3 hit = ray * travel;
+    float angle = atan(hit.y, hit.x + .00001) / TAU;
+    float depth = hit.z + z;
+    float ripple = waveShape(angle * TAU, .46 * depth - .83 * flight);
+    float pulse = audio.w * cos(depth * 1.35 - flight * 2.1);
+    depth += .25 * ripple + .11 * pulse + .22 * audio.x;
+    float fog = exp(-.047 * travel);
+    float3 color;
+    if (sceneId < 1.5) {
+        float twist = angle * 6.0 - depth * .20 + (.14 + .14 * audio.y) * sin(depth * .58) + .30 * ripple;
+        float cord = abs(fract(twist) - .5);
+        float gold = abs(fract(twist + .15 * sin(depth * 1.8) + .19) - .5);
+        float band = abs(fract(depth * .48) - .5);
+        float sparks = pow(.5 + .5*cos(TAU * (depth*.65 - angle*9.0)), 12.0);
+        color = float3(.012,.017,.052) + float3(.12,.08,.44) * filament(cord, .11)
+              + float3(.16,.81,1.0) * filament(cord, .014 + .016*audio.x)
+              + float3(.28,.48,.58) * filament(cord, .004 + .005*audio.x)
+              + float3(1.0,.43,.10) * filament(gold, .013 + .014*audio.z) * (.6 + sparks)
+              + float3(.65,.33,.91) * filament(band,.020) * (.32 + .80*audio.y);
+    } else {
+        float2 tiles = float2(angle * 12.0, depth * .58);
+        tiles.x += (.17 + .20 * audio.y) * sin(tiles.y * .7) + .56 * ripple;
+        float2 cell = fract(tiles);
+        float facet = min(min(cell.x,1.0-cell.x),min(cell.y,1.0-cell.y));
+        float diag = abs(cell.x + cell.y - 1.0);
+        float id = hash(float2(mod(floor(tiles.x),12.0),floor(tiles.y)));
+        float3 stone = mix(float3(.035,.34,.31),float3(.58,.09,.18),id);
+        float light = .62 + .19 * cos(depth * .76 - flight * 1.2);
+        color = stone * (.13 + .45*id + .16*step(cell.x+cell.y,1.0)) * (.6 + light)
+              + mix(float3(.10,.94,.77),float3(1.0,.55,.20),id)
+                * (filament(facet,.018 + .018*audio.x) + .65*filament(diag,.016 + .023*audio.y))
+                * (.50 + light + .24*audio.w)
+              + float3(.75,.97,.93) * filament(facet,.009)*filament(diag,.07) * (1.0 + audio.z);
+    }
+    return mix(float3(.016,.021,.051), color, fog);
+}
+
+half4 main(float2 pixel) {
+    float2 uv = pixel / size;
+    float3 ray;
+    if (surround > .5) {
+        float longitude = (uv.x - .5) * TAU;
+        float latitude = (.5 - uv.y) * 3.14159265;
+        longitude -= .56 * sin(longitude);
+        latitude -= .27 * sin(2.0 * latitude);
+        ray = float3(sin(longitude) * cos(latitude), sin(latitude), cos(longitude) * cos(latitude));
+    } else {
+        float2 view = (pixel - size * .5) / size.y;
+        ray = normalize(float3(view.x, -view.y, .78));
+    }
+
+    if (sceneId > .5) {
+        float3 color = tunnel(ray, time);
+        return half4(half3(pow(1.0 - exp(-color * 1.6), float3(.86))), 1.0);
+    }
+    float3 color = sky(ray);
+    float side = ray.z < 0.0 ? -1.0 : 1.0;
+    float3 direction = float3(ray.x * side, ray.y, ray.z * side);
+    for (int i = 0; i < 10; ++i) {
+        float n = float(i);
+        float phase = n * .63 + time * .10 + side * .4;
+        float3 normal = normalize(float3(.24 * sin(phase), .32 * cos(phase * .82), 1.0));
+        float3 center = float3(.52 * sin(phase * .9 + n * .18), .32 * cos(phase + n * .12), 2.9 + n * 1.85);
+        float denom = dot(direction, normal);
+        if (denom > .10) {
+            float3 hit = direction * (dot(center, normal) / denom) - center;
+            float3 axis = normalize(float3(normal.z, 0.0, -normal.x));
+            float2 plane = float2(dot(hit, axis), dot(hit, cross(normal, axis)));
+            float angle = atan(plane.y, plane.x + .00001);
+            float pulse = audio.w * cos(n * .72 - time * 1.6);
+            float radius = (2.15 + .25 * sin(phase) + audio.x * .32 + .11 * pulse) / max(zoom, .45);
+            float fold = (.04 + .16 * audio.y) * sin(3.0 * angle + phase)
+                       + (.018 + .08 * audio.z) * sin(9.0 * angle - phase);
+            float r = length(plane) / radius - 1.0 - fold - .58 * waveShape(angle, phase);
+            float braid = .045 * sin(5.0 * angle + phase + time * .24);
+            float wire = filament(r - braid, .005 + .003 * audio.x);
+            float echo = filament(r + braid + .045, .0038);
+            float bloom = filament(r - braid, .055);
+            float sparks = pow(.5 + .5 * cos(37.0 * angle + n + time * .65), 12.0);
+            float hue = .5 + .5 * sin(n * .58 + angle + time * .10);
+            float3 ink = mix(float3(.035,.78,.93), float3(.68,.19,1.0), smoothstep(.05,.88,hue));
+            float3 amber = float3(1.0,.52,.17);
+            color += (ink * (wire * 1.15 + bloom * (.13 + .11 * audio.w))
+                      + amber * echo * (.6 + .7 * sparks)
+                      + float3(.72,.91,1.0) * wire * sparks * (.28 + audio.z)) / (1.0 + n * .14);
+        }
+    }
+    color = 1.0 - exp(-color * 1.35);
+    return half4(half3(pow(color, float3(.84))), 1.0);
+}

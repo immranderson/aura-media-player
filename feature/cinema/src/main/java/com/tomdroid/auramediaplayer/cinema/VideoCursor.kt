@@ -1,0 +1,168 @@
+package com.tomdroid.auramediaplayer.cinema
+
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Path
+import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.RadialGradient
+import android.graphics.Shader
+import androidx.xr.runtime.Session
+import androidx.xr.runtime.math.FloatSize2d
+import androidx.xr.runtime.math.IntSize2d
+import androidx.xr.runtime.math.Pose
+import androidx.xr.runtime.math.Vector3
+import androidx.xr.scenecore.Entity
+import androidx.xr.scenecore.ExperimentalSurfaceEntityPixelDimensionsApi
+import androidx.xr.scenecore.SurfaceEntity
+
+/** A non-interactive video overlay. The system pointer still owns input and hit testing. */
+internal class VideoCursor private constructor(private val node: SurfaceEntity) {
+    private var position: Vector3? = null
+    private var time = 0L
+
+    fun pointAt(hit: Vector3?, now: Long) {
+        if (hit == null) {
+            if (position != null) node.setEnabled(false)
+            position = null
+            return
+        }
+        val desired = hit + Vector3(0f, 0f, 0.009f)
+        val previous = position
+        val next = if (previous == null) desired else {
+            previous + (desired - previous) * smoothingFraction(now - time, 26f)
+        }
+        time = now
+        position = next
+        node.setPose(Pose(next))
+        if (previous == null) node.setEnabled(true)
+    }
+
+    companion object {
+        fun create(session: Session, parent: Entity): VideoCursor {
+            val node = paintedOverlay(session, parent, FloatSize2d(0.038f, 0.038f), IntSize2d(64, 64)) { canvas ->
+                val x = canvas.width * 0.5f
+                val y = canvas.height * 0.5f
+                val radius = minOf(x, y)
+                val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    shader = RadialGradient(x, y, radius, intArrayOf(Color.WHITE, 0x99FFFFFF.toInt(), Color.TRANSPARENT),
+                        floatArrayOf(0f, 0.26f, 1f), Shader.TileMode.CLAMP)
+                }
+                canvas.drawCircle(x, y, radius, paint)
+            }
+            return VideoCursor(node)
+        }
+    }
+}
+
+/** The transparent padding around each painted icon is part of its native pinch target. */
+internal fun edgeGrip(session: Session, parent: Entity, region: GrabRegion): SurfaceEntity {
+    val pixels = IntSize2d(if (region.horizontalBar) 188 else 112, 100)
+    return paintedOverlay(session, parent, FloatSize2d(region.handleWidth, HANDLE_HEIGHT), pixels) {
+        drawGrip(it, region, GripStyle.IDLE)
+    }
+}
+
+internal enum class GripStyle { IDLE, HOVER, HELD }
+
+internal fun paintGrip(node: SurfaceEntity, region: GrabRegion, style: GripStyle) {
+    val surface = node.getSurface()
+    val canvas = surface.lockCanvas(null)
+    try {
+        canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+        drawGrip(canvas, region, style)
+    } finally {
+        surface.unlockCanvasAndPost(canvas)
+    }
+}
+
+private fun drawGrip(canvas: Canvas, region: GrabRegion, style: GripStyle) {
+    val cx = canvas.width * 0.5f
+    val cy = canvas.height * 0.5f
+    canvas.translate(cx, cy)
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    val ink = when (style) {
+        GripStyle.IDLE -> Color.WHITE
+        GripStyle.HOVER -> 0xffb8f3ff.toInt()
+        GripStyle.HELD -> 0xff65deff.toInt()
+    }
+    val path = Path()
+    if (region.bends) {
+        paint.color = 0xe515181b.toInt()
+        canvas.drawRoundRect(-24f, -32f, 24f, 32f, 14f, 14f, paint)
+        path.moveTo(-12f, -6f)
+        path.quadTo(0f, 1f, 12f, -6f)
+        path.lineTo(12f, 8f)
+        path.quadTo(0f, 16f, -12f, 8f)
+        path.close()
+        if (region.verticalCurve) path.transform(android.graphics.Matrix().apply { setRotate(90f) })
+        path.moveTo(-5f, -17f); path.lineTo(0f, -21f); path.lineTo(5f, -17f)
+        path.moveTo(-5f, 20f); path.lineTo(0f, 24f); path.lineTo(5f, 20f)
+    } else if (region.corner) {
+        canvas.scale(2 * region.x, -2 * region.y)
+        path.moveTo(-21f, 0f)
+        path.lineTo(-6f, 0f)
+        path.quadTo(0f, 0f, 0f, -6f)
+        path.lineTo(0f, -21f)
+    } else {
+        if (!region.horizontalBar) canvas.rotate(90f)
+        path.moveTo(-24f, 0f)
+        path.lineTo(24f, 0f)
+    }
+    paint.style = Paint.Style.STROKE
+    paint.color = 0xe514171a.toInt()
+    paint.strokeWidth = if (style == GripStyle.IDLE) 9f else 14f
+    canvas.drawPath(path, paint)
+    paint.color = ink
+    paint.strokeWidth = when (style) { GripStyle.IDLE -> 4f; GripStyle.HOVER -> 6f; GripStyle.HELD -> 8f }
+    canvas.drawPath(path, paint)
+}
+
+@OptIn(ExperimentalSurfaceEntityPixelDimensionsApi::class)
+internal fun paintedOverlay(
+    session: Session, parent: Entity, size: FloatSize2d, pixels: IntSize2d, draw: (Canvas) -> Unit,
+): SurfaceEntity {
+    val node = SurfaceEntity.create(session, shape = SurfaceEntity.Shape.Quad(size), parent = parent)
+    try {
+        node.setEnabled(false)
+        node.setSurfacePixelDimensions(pixels)
+        val surface = node.getSurface()
+        val canvas = surface.lockCanvas(null)
+        try {
+            canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+            draw(canvas)
+        } finally {
+            surface.unlockCanvasAndPost(canvas)
+        }
+        return node
+    } catch (error: Throwable) {
+        node.parent = null
+        throw error
+    }
+}
+
+internal const val PLAYBACK_RADIUS_FRACTION = 62f / 128f
+
+internal fun paintPlayback(node: SurfaceEntity, pause: Boolean) {
+    val surface = node.getSurface()
+    val canvas = surface.lockCanvas(null)
+    try {
+        canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+        val ink = Paint(Paint.ANTI_ALIAS_FLAG)
+        canvas.scale(canvas.width / 128f, canvas.height / 128f)
+        ink.color = 0x99181818.toInt()
+        canvas.drawCircle(64f, 64f, 128f * PLAYBACK_RADIUS_FRACTION, ink)
+        ink.color = 0xddffffff.toInt()
+        if (pause) {
+            canvas.drawRoundRect(44f, 39f, 58f, 89f, 3f, 3f, ink)
+            canvas.drawRoundRect(70f, 39f, 84f, 89f, 3f, 3f, ink)
+        } else {
+            canvas.drawPath(Path().apply { moveTo(49f, 36f); lineTo(90f, 64f); lineTo(49f, 92f); close() }, ink)
+        }
+    } finally {
+        surface.unlockCanvasAndPost(canvas)
+    }
+}

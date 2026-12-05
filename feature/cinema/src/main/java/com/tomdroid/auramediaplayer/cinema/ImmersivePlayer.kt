@@ -24,6 +24,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -52,7 +54,12 @@ import androidx.xr.runtime.SessionConfigureSuccess
 import androidx.xr.scenecore.Space
 import androidx.xr.scenecore.SpatialEnvironment
 import androidx.xr.scenecore.scene
+import com.tomdroid.auramediaplayer.cinema.CinemaMessage.Event
+import com.tomdroid.auramediaplayer.cinema.CinemaMessage.Intent
+import com.tomdroid.auramediaplayer.cinema.depth.DepthVideoOutput
+import com.tomdroid.auramediaplayer.cinema.depth.DepthVideoStatus
 import com.tomdroid.auramediaplayer.playback.LocalPlayback
+import com.tomdroid.auramediaplayer.spatialaudio.SpeakerStatus
 import com.tomdroid.auramediaplayer.playerui.R as PlayerR
 import com.tomdroid.auramediaplayer.playerui.TrackList
 import com.tomdroid.auramediaplayer.playerui.WindowPlayer
@@ -67,31 +74,43 @@ private const val ROOM_PERMISSION = "android.permission.SCENE_UNDERSTANDING_COAR
 fun ImmersivePlayer(
     session: Session,
     playback: LocalPlayback,
-    settings: CinemaPreferences,
     onOpen: () -> Unit,
     onMusic: () -> Unit,
     onMacMedia: (() -> Unit)? = null,
 ) {
+    val cinema: CinemaViewModel = viewModel()
+    val state by cinema.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val description = stringResource(R.string.video_screen)
     val hasVideo = playback.title != null
-    val hasSpatialVideo = LocalSpatialCapabilities.current.isContent3dEnabled
+    val capabilities = LocalSpatialCapabilities.current
+    val hasSpatialVideo = capabilities.isContent3dEnabled
+    val documentUri = playback.documentUri
+    val opening = playback.openSequence
+    val movie = remember(documentUri, opening) { documentUri?.let { CinemaMovie(it, opening) } }
+    val movieReady = state.movie == movie
+    val configuration = state.configuration.takeIf { movieReady } ?: CinemaConfiguration()
+    val audioMode = configuration.audio
+    val generatedDepth = configuration.generatedDepth
+    var depthStrength by remember(state.interaction.depthStrength) {
+        androidx.compose.runtime.mutableFloatStateOf(state.interaction.depthStrength)
+    }
+    var depthStatus by remember { mutableStateOf(DepthVideoStatus.OFF) }
+    LaunchedEffect(movie) { cinema.accept(Event.Opened(movie)) }
     val metersPerDp = session.scene.virtualPixelDensity.convertPixelsToMeters(LocalDensity.current.density)
     val fitWidth = maxOf(1.15f, 880f * metersPerDp)
     var screen by remember(session) { mutableStateOf<SpatialScreen?>(null) }
-    var moreOpen by remember { mutableStateOf(false) }
-    var recentsOpen by remember { mutableStateOf(false) }
-    var preferencesOpen by remember { mutableStateOf(false) }
-    var trackType by remember { mutableStateOf<Int?>(null) }
-    var pinchOnly by remember { mutableStateOf(settings.overlayOnPinch) }
+    val panel = state.panel
+    val moreOpen = panel != CinemaPanel.Toolbar
+    val preferencesOpen = panel == CinemaPanel.Preferences
+    fun showPanel(panel: CinemaPanel) = cinema.accept(Intent.ShowPanel(panel))
+    val pinchOnly = state.interaction.pinchOnly
     var isClear by remember { mutableStateOf(false) }
     var resumeAfterClear by remember { mutableStateOf(false) }
     var handPermission by remember { mutableStateOf(context.hasPermission(HAND_PERMISSION)) }
-    var palmEnabled by remember {
-        mutableStateOf(settings.palmEnabled && handPermission)
-    }
-    var holdMillis by remember { mutableIntStateOf(settings.holdMillis) }
+    val palmEnabled = state.interaction.palmEnabled && handPermission
+    var holdMillis by remember(state.interaction.holdMillis) { mutableIntStateOf(state.interaction.holdMillis) }
     var trackingAttempted by remember(session, handPermission) { mutableStateOf(false) }
     var handControls by remember { mutableStateOf<HandControls?>(null) }
     var notice by remember { mutableStateOf<Int?>(null) }
@@ -109,9 +128,9 @@ fun ImmersivePlayer(
         }
     }
 
-    var creationFinished by remember(session, hasVideo, hasSpatialVideo, fitWidth) { mutableStateOf(false) }
-    DisposableEffect(session, hasVideo, hasSpatialVideo, fitWidth, playback.documentUri) {
-        val renderer = if (hasVideo && hasSpatialVideo) {
+    var creationFinished by remember(session, hasVideo, hasSpatialVideo, fitWidth, movie) { mutableStateOf(false) }
+    DisposableEffect(session, hasVideo, hasSpatialVideo, fitWidth, movie, movieReady) {
+        val renderer = if (hasVideo && hasSpatialVideo && movieReady) {
             runCatching {
                 SpatialScreen(
                     session = session,
@@ -123,54 +142,76 @@ fun ImmersivePlayer(
                 )
             }.onFailure { Log.w("AuraScreen", "Could not create spatial video", it) }.getOrNull()
                 ?.apply {
-                    setFollow(settings.follow)
-                    playback.documentUri?.let { uri ->
-                        val shape = settings.shape(uri)
-                        resize(shape.scale)
-                        bend(shape.horizontal)
-                        bendVertically(shape.vertical)
-                    }
+                    setFollow(state.interaction.follow)
+                    val placement = configuration.placement
+                    val shape = placement?.shape ?: TheaterProfile.THEATER.shape(widthInMeters)
+                    selectSeat(placement?.seat ?: TheaterProfile.THEATER.seat)
+                    resize(shape.scale)
+                    bend(shape.horizontal)
+                    bendVertically(shape.vertical)
                 }
         } else null
-        creationFinished = true
+        creationFinished = movieReady
         screen = renderer
         onDispose { renderer?.dispose() }
     }
     val currentScreen = screen
-    androidx.compose.runtime.SideEffect { currentScreen?.revealOnPinchOnly = pinchOnly }
-    DisposableEffect(currentScreen) {
-        currentScreen?.onOverlayDismiss = {
-            recentsOpen = false
-            preferencesOpen = false
-            trackType = null
-            moreOpen = false
-        }
-        onDispose { currentScreen?.onOverlayDismiss = null }
+    CinemaAudio(session, currentScreen.takeUnless { isClear }, playback, audioMode, capabilities.isSpatialAudioEnabled) {
+        if (movie != null) cinema.accept(Event.AudioChanged(movie, audioMode, it))
     }
-    LaunchedEffect(currentScreen) {
-        val target = currentScreen ?: return@LaunchedEffect
-        val uri = playback.documentUri ?: return@LaunchedEffect
-        androidx.compose.runtime.snapshotFlow { CinemaShape(target.scale, target.curve, target.verticalCurve) }
-            .collect { settings.saveShape(uri, it) }
+    androidx.compose.runtime.SideEffect { currentScreen?.revealOnPinchOnly = pinchOnly }
+    DisposableEffect(currentScreen, movie) {
+        currentScreen?.onOverlayDismiss = { cinema.accept(Event.OverlayDismissed) }
+        currentScreen?.onCenterConfirmed = { cinema.accept(Event.CenterConfirmed) }
+        if (currentScreen != null && movie != null) {
+            currentScreen.onPlacementCommitted = { cinema.accept(Event.PlacementCommitted(movie, it)) }
+            if (configuration.placement == null) {
+                cinema.accept(Event.PlacementCommitted(movie, currentScreen.placement(TheaterProfile.THEATER)))
+            }
+        }
+        onDispose {
+            currentScreen?.onPlacementCommitted = null
+            currentScreen?.onOverlayDismiss = null
+            currentScreen?.onCenterConfirmed = null
+        }
+    }
+    fun commitPlacement() {
+        val target = currentScreen ?: return
+        val opened = movie ?: return
+        cinema.accept(Event.PlacementCommitted(opened, target.placement()))
+    }
+
+    fun applyLayout(placement: CinemaPlacement, audio: CinemaAudioMode? = null) {
+        val target = currentScreen ?: return
+        val opened = movie ?: return
+        if (target.pinning) return
+        target.selectSeat(placement.seat, reframe = true)
+        target.resize(placement.shape.scale)
+        target.bend(placement.shape.horizontal)
+        target.bendVertically(placement.shape.vertical)
+        cinema.accept(Event.LayoutApplied(opened, target.placement(placement.profile), audio))
+    }
+
+    LaunchedEffect(currentScreen, state.awaitingCenter) {
+        if (state.awaitingCenter) currentScreen?.beginCenter()
+        else currentScreen?.cancelCenter()
     }
     LaunchedEffect(currentScreen, playback.cues) { currentScreen?.setCaptions(playback.cues) }
     var controlPanelReady by remember(currentScreen) { mutableStateOf<Boolean?>(null) }
-    DisposableEffect(currentScreen, controlPanelReady == false) {
-        val surface = currentScreen?.surface?.takeUnless { controlPanelReady == false }
-        surface?.let { playback.cinemaOutput(it, attached = true) }
-        onDispose { surface?.let { playback.cinemaOutput(it, attached = false) } }
+    val compareIn2d = movieReady && state.compareIn2d
+    val canCompare = movieReady && generatedDepth && !playback.stereo.sideBySide && depthStatus == DepthVideoStatus.ON
+    val compare = {
+        if (movie != null) cinema.accept(Intent.ToggleDepthComparison(movie))
     }
+    DepthVideoOutput(currentScreen.takeUnless { controlPanelReady == false }, playback,
+        generatedDepth, depthStrength, compareIn2d, configuration.depthSynthesis) { depthStatus = it }
     LaunchedEffect(currentScreen, playback.stereo, playback.eyeAspect) {
         currentScreen?.setStereo(playback.stereo)
         currentScreen?.setAspectRatio(playback.eyeAspect)
     }
-    LaunchedEffect(currentScreen, playback.openSequence) {
-        trackType = null
-        recentsOpen = false
+    LaunchedEffect(currentScreen, movie) {
         handControls?.resetGrab()
         currentScreen?.prepareForVideo()
-        moreOpen = false
-        preferencesOpen = false
         delay(900)
         currentScreen?.useLaunchPanelIfUntracked()
     }
@@ -197,21 +238,21 @@ fun ImmersivePlayer(
     BackHandler(enabled = isClear || currentScreen != null) {
         if (isClear) toggleClearView()
         currentScreen?.let { target ->
-            if (target.controlsRecalled && target.controlsInteractive) {
+            if (state.awaitingCenter) {
+                cinema.accept(Intent.CancelCenter)
+                target.cancelCenter()
+                target.recallControls()
+            } else if (target.controlsRecalled && target.controlsInteractive) {
                 target.hideControls()
             } else {
-                trackType = null
-                recentsOpen = false
-                preferencesOpen = false
-                moreOpen = true
+                showPanel(CinemaPanel.Options)
                 target.recallControls()
             }
         }
     }
 
     fun savePalmShortcut(enabled: Boolean) {
-        palmEnabled = enabled
-        settings.palmEnabled = enabled
+        cinema.accept(CinemaSetting.PalmShortcut(enabled))
     }
 
     val requestHands = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -225,7 +266,7 @@ fun ImmersivePlayer(
         if (target == null) return
         scope.launch {
             target.setFollow(false)
-            settings.follow = false
+            cinema.accept(CinemaSetting.Follow(false))
             notice = if (target.pin()) null else R.string.pin_failed
         }
     }
@@ -333,10 +374,6 @@ fun ImmersivePlayer(
         }
     }
 
-    val onPreferences: () -> Unit = {
-        preferencesOpen = !preferencesOpen
-        moreOpen = preferencesOpen || currentScreen != null
-    }
     val onPalmChange: (Boolean) -> Unit = { enabled ->
         notice = null
         if (!enabled || handPermission) {
@@ -361,38 +398,43 @@ fun ImmersivePlayer(
             VideoControlPanel(currentScreen, toolbarWidth, barHeight, moreOpen, { controlPanelReady = it }) {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
                     Column(Modifier.fillMaxSize().padding(horizontal = 14.dp)) {
-                        if (recentsOpen) {
+                        if (panel == CinemaPanel.Recents) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text("Recent videos", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
                                 TextButton(onClick = currentScreen::hideControls) { Text(stringResource(R.string.hide_controls)) }
                             }
                             com.tomdroid.auramediaplayer.playerui.RecentVideos(playback, onSelected = {
-                                recentsOpen = false
-                                moreOpen = false
+                                showPanel(CinemaPanel.Toolbar)
                             }, modifier = Modifier.weight(1f))
-                        } else if (trackType != null) {
+                        } else if (panel is CinemaPanel.Tracks) {
                             TextButton(onClick = currentScreen::hideControls, modifier = Modifier.align(Alignment.End)) {
                                 Text(stringResource(R.string.hide_controls))
                             }
-                            TrackList(playback, trackType!!, onDone = { trackType = null; moreOpen = false })
+                            TrackList(playback, panel.type, onDone = { showPanel(CinemaPanel.Toolbar) })
                         } else if (!moreOpen) {
                             PlaybackBar(
                                 playback = playback,
                                 following = currentScreen.following,
                                 onCenter = {
                                     handControls?.resetGrab()
-                                    currentScreen.recenter(useCurrentView = true)
+                                    if (handControls != null) {
+                                        cinema.accept(Intent.BeginCenter)
+                                    } else {
+                                        currentScreen.recenter(useCurrentView = true)
+                                    }
                                 },
                                 placementEnabled = !currentScreen.pinning,
                                 onFollow = {
                                     notice = null
                                     currentScreen.setFollow(!currentScreen.following)
-                                    settings.follow = currentScreen.following
+                                    cinema.accept(CinemaSetting.Follow(currentScreen.following))
                                 },
                                 onOpen = onOpen,
-                                onTracks = { trackType = it; moreOpen = true },
-                                onMore = { moreOpen = true },
+                                onTracks = { showPanel(CinemaPanel.Tracks(it)) },
+                                onMore = { showPanel(CinemaPanel.Options) },
                                 onHide = currentScreen::hideControls,
+                                compareIn2d = compareIn2d,
+                                onCompare = compare.takeIf { canCompare },
                             )
                             if (!handPermission) {
                                 TextButton(onClick = { requestHands.launch(HAND_PERMISSION) }) {
@@ -408,7 +450,7 @@ fun ImmersivePlayer(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 if (preferencesOpen) {
-                                    TextButton(onClick = { preferencesOpen = false }) {
+                                    TextButton(onClick = { showPanel(CinemaPanel.Options) }) {
                                         Text(stringResource(R.string.back_to_controls))
                                     }
                                 } else {
@@ -422,8 +464,8 @@ fun ImmersivePlayer(
                                     }
                                     TextButton(onClick = toggleClearView) { Text(stringResource(R.string.clear_view)) }
                                     TextButton(onClick = onMusic) { Text(stringResource(PlayerR.string.music)) }
-                                    TextButton(onClick = { recentsOpen = true }) { Text("Recents") }
-                                    TextButton(onClick = onPreferences) { Text(stringResource(R.string.preferences)) }
+                                    TextButton(onClick = { showPanel(CinemaPanel.Recents) }) { Text("Recents") }
+                                    TextButton(onClick = { showPanel(CinemaPanel.Preferences) }) { Text(stringResource(R.string.preferences)) }
                                 }
                                 Spacer(Modifier.weight(1f))
                                 TextButton(onClick = currentScreen::hideControls) { Text(stringResource(R.string.hide_controls)) }
@@ -436,8 +478,7 @@ fun ImmersivePlayer(
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         for (pinch in listOf(false, true)) {
                                             FilterChip(selected = pinchOnly == pinch, onClick = {
-                                                pinchOnly = pinch
-                                                settings.overlayOnPinch = pinch
+                                                cinema.accept(CinemaSetting.OverlayOnPinch(pinch))
                                             }, label = { Text(stringResource(if (pinch) R.string.hand_pinch else R.string.hand_detected)) })
                                         }
                                     }
@@ -448,7 +489,7 @@ fun ImmersivePlayer(
                                             stringResource(R.string.hold_seconds, holdMillis / 1000f),
                                             holdMillis.toFloat(), 500f..3000f, steps = 9,
                                             onChange = { holdMillis = it.roundToInt() },
-                                            onFinished = { settings.holdMillis = holdMillis },
+                                            onFinished = { cinema.accept(CinemaSetting.PalmHold(holdMillis)) },
                                         )
                                         Hint(R.string.palm_hint)
                                     }
@@ -457,8 +498,35 @@ fun ImmersivePlayer(
                                     }
                                 } else {
                                     onMacMedia?.let { TextButton(onClick = it) { Text("Mac media") } }
+                                    DepthOptions(generatedDepth, depthStrength, playback.stereo.sideBySide, depthStatus, onEnabled = {
+                                        if (movie != null) cinema.accept(Intent.SetDepth(movie, it))
+                                    }, onStrength = { depthStrength = it }, onStrengthFinished = {
+                                        cinema.accept(CinemaSetting.DepthStrength(depthStrength))
+                                    }, compareIn2d = compareIn2d, onCompare = compare.takeIf { canCompare },
+                                        synthesis = configuration.depthSynthesis, onSynthesis = {
+                                            if (movie != null) cinema.accept(Intent.SelectDepthSynthesis(movie, it))
+                                        })
+                                    CinemaPresetOptions(
+                                        currentScreen, state.presets, audioMode, configuration.placement?.profile,
+                                        onAudio = { if (movie != null) cinema.accept(Intent.SetAudio(movie, it)) },
+                                        onProfile = {
+                                            val shape = it.shape(currentScreen.widthInMeters / currentScreen.scale)
+                                            applyLayout(CinemaPlacement(shape, it.seat, it))
+                                        },
+                                        onSeat = { seat ->
+                                            if (currentScreen.seat != seat) {
+                                                applyLayout(currentScreen.placement(configuration.placement?.profile).copy(seat = seat))
+                                            }
+                                        },
+                                        onPreset = { applyLayout(CinemaPlacement(it.shape, it.seat), it.audio) },
+                                        accept = { cinema.accept(Intent.EditPreset(it)) },
+                                    )
+                                    if (state.audioStatus == SpeakerStatus.UNAVAILABLE) {
+                                        Text("Spatial output is unavailable for this track or audio device. Using device audio.",
+                                            style = MaterialTheme.typography.bodySmall)
+                                    }
                                     StereoOptions(playback)
-                                    ScreenOptions(currentScreen)
+                                    ScreenOptions(currentScreen, ::commitPlacement)
                                     Hint(R.string.curve_gesture_hint)
                                     status?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
                                 }

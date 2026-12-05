@@ -27,7 +27,66 @@ class LocalPlayerFactory @Inject constructor(
     @param:ApplicationContext private val context: Context,
     private val resolvers: Set<@JvmSuppressWildcards PlaybackSourceResolver> = emptySet(),
 ) {
-    internal fun video(): Player = create(DefaultRenderersFactory(context), C.AUDIO_CONTENT_TYPE_MOVIE)
+    internal fun video(output: DecodedAudio): Player {
+        val renderers = object : DefaultRenderersFactory(context) {
+            override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioOutputPlaybackParams: Boolean): AudioSink {
+                return object : ForwardingAudioSink(DefaultAudioSink.Builder(context).setEnableFloatOutput(false).build()) {
+                    private var format: Format? = null
+                    private var offsetUs = 0L
+                    private var pending: ByteBuffer? = null
+
+                    override fun supportsFormat(format: Format) = format.sampleMimeType == MimeTypes.AUDIO_RAW &&
+                        super.supportsFormat(format)
+
+                    override fun getFormatSupport(format: Format) = if (format.sampleMimeType == MimeTypes.AUDIO_RAW)
+                        super.getFormatSupport(format) else AudioSink.SINK_FORMAT_UNSUPPORTED
+
+                    override fun getFormatOffloadSupport(format: Format) = AudioOffloadSupport.DEFAULT_UNSUPPORTED
+
+                    override fun configure(inputFormat: Format, specifiedBufferSize: Int, outputChannels: IntArray?) {
+                        super.configure(inputFormat, specifiedBufferSize, outputChannels)
+                        format = inputFormat
+                        invalidate()
+                    }
+
+                    override fun setOutputStreamOffsetUs(offset: Long) {
+                        offsetUs = offset
+                        super.setOutputStreamOffsetUs(offset)
+                    }
+
+                    override fun handleBuffer(buffer: ByteBuffer, presentationTimeUs: Long, encodedAccessUnitCount: Int): Boolean {
+                        if (pending !== buffer) {
+                            format?.takeIf { it.pcmEncoding == C.ENCODING_PCM_16BIT && it.sampleRate > 0 && it.channelCount > 0 }?.let {
+                                output.input.value?.publishPcm(buffer, output.epoch.value,
+                                    (presentationTimeUs - offsetUs) / 1000L, it.sampleRate, it.channelCount)
+                            }
+                        }
+                        pending = buffer
+                        val consumed = super.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
+                        if (consumed) pending = null
+                        return consumed
+                    }
+
+                    override fun flush() {
+                        super.flush()
+                        invalidate()
+                    }
+
+                    override fun reset() {
+                        super.reset()
+                        format = null
+                        invalidate()
+                    }
+
+                    private fun invalidate() {
+                        pending = null
+                        output.epoch.value++
+                    }
+                }
+            }
+        }
+        return create(renderers, C.AUDIO_CONTENT_TYPE_MOVIE)
+    }
 
     fun music(processor: AudioProcessor, onBufferStart: (Long) -> Unit): Player {
         val renderers = object : DefaultRenderersFactory(context) {

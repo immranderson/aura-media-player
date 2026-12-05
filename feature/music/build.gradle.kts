@@ -24,6 +24,8 @@ android {
 
 dependencies {
     api(project(":core:playback"))
+    implementation(project(":core:spatial-audio"))
+    implementation(project(":core:spatial"))
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)
     implementation(platform(libs.androidx.compose.bom))

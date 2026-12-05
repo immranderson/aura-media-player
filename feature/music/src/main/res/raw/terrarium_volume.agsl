@@ -1,0 +1,70 @@
+uniform shader densityAtlas;
+uniform float imageSize;
+uniform float3 across;
+uniform float3 up;
+uniform float3 leftEye;
+uniform float3 rightEye;
+uniform float4 audio;
+uniform float time;
+uniform float globe;
+
+float3 slice(float2 xy, float z) {
+    float2 tile = float2(mod(z, 8.0), floor(z / 8.0));
+    return float3(densityAtlas.eval(66.0 * tile + 1.5 + 63.0 * xy).rgb);
+}
+
+float3 density(float3 p) {
+    float3 uv = p * .5 + .5;
+    if (any(lessThan(uv, float3(0.0))) || any(greaterThan(uv, float3(1.0)))) return float3(0.0);
+    float z = uv.z * 63.0;
+    return mix(slice(uv.xy, floor(z)), slice(uv.xy, min(63.0, floor(z) + 1.0)), fract(z));
+}
+
+half4 main(float2 pixel) {
+    bool right = pixel.x >= imageSize;
+    float2 uv = float2(mod(pixel.x, imageSize), pixel.y) / imageSize;
+    float3 eye = right ? rightEye : leftEye;
+    float3 samplePoint = across * (2.0 * uv.x - 1.0) + up * (1.0 - 2.0 * uv.y);
+    float3 direction = normalize(samplePoint - eye);
+    float3 sign = mix(float3(-1.0), float3(1.0), step(float3(0.0), direction));
+    float3 inverse = sign / max(float3(.00001), abs(direction));
+    float3 enter = (-sign - eye) * inverse;
+    float3 exit = (sign - eye) * inverse;
+    float startDistance = max(0.0, max(enter.x, max(enter.y, enter.z)));
+    float endDistance = min(exit.x, min(exit.y, exit.z));
+    if (globe > .5) {
+        // Measure from the projection plane to avoid cancellation far from the room object.
+        float along = dot(samplePoint, direction);
+        float discriminant = along * along - dot(samplePoint, samplePoint) + 1.0;
+        if (discriminant <= 0.0) return half4(0.0);
+        float midpointDistance = length(samplePoint - eye) - along;
+        float chord = sqrt(discriminant);
+        startDistance = max(startDistance, midpointDistance - chord);
+        endDistance = min(endDistance, midpointDistance + chord);
+    }
+    float stepLength = (endDistance - startDistance) / 38.0;
+    if (stepLength <= 0.0) return half4(0.0);
+
+    float angle = time * (globe > .5 ? .065 : .045);
+    float c = cos(angle);
+    float s = sin(angle);
+    float breath = 1.0 - .06 * audio.x;
+    float3 cold = mix(float3(.24, .62, .99), float3(.18, .86, 1.0), globe);
+    float3 warm = mix(float3(.62, .28, .99), float3(.94, .30, .74), globe);
+    float3 light = float3(1.0, .78, .48);
+    float3 accumulated = float3(0.0);
+    float remaining = 1.0;
+    for (int i = 0; i < 38; ++i) {
+        float3 p = (eye + direction * (startDistance + (float(i) + .5) * stepLength)) * breath;
+        p.xz = float2(c * p.x + s * p.z, c * p.z - s * p.x);
+        float3 amount = density(p);
+        amount *= float3(.85 + .38 * audio.y, .75 + .48 * audio.z, .88 + .45 * audio.x);
+        float thickness = amount.x + amount.y + amount.z;
+        float opacity = 1.0 - exp(-4.0 * stepLength * thickness);
+        float3 color = (cold * amount.x + warm * amount.y + light * amount.z) / max(.0001, thickness);
+        accumulated += remaining * opacity * color;
+        remaining *= 1.0 - opacity;
+        if (remaining < .025) break;
+    }
+    return half4(half3(accumulated), half(1.0 - remaining));
+}

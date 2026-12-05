@@ -21,7 +21,6 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.xr.compose.platform.LocalSession
 import androidx.xr.compose.platform.LocalSpatialCapabilities
 import androidx.xr.scenecore.scene
-import com.tomdroid.auramediaplayer.cinema.CinemaPreferences
 import com.tomdroid.auramediaplayer.cinema.ImmersivePlayer
 import com.tomdroid.auramediaplayer.music.MusicPlayer
 import com.tomdroid.auramediaplayer.music.SharedMusicTrack
@@ -30,13 +29,11 @@ import com.tomdroid.auramediaplayer.playback.LocalPlayback
 import com.tomdroid.auramediaplayer.playerui.WindowPlayer
 import com.tomdroid.auramediaplayer.ui.theme.AuraMediaPlayerTheme
 import dagger.hilt.android.AndroidEntryPoint
-import javax.inject.Inject
 import kotlinx.coroutines.delay
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
     private val playback: LocalPlayback by viewModels()
-    @Inject lateinit var cinemaPreferences: CinemaPreferences
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -119,7 +116,7 @@ class MainActivity : ComponentActivity() {
             MusicPlayer(session, onVideo = { showMusic = false }, onMacMedia = openMac,
                 sharedTrack = pendingTrack, onSharedTrackOpened = { pendingTrack = null })
         } else if (session != null && spatial) {
-            ImmersivePlayer(session, playback, cinemaPreferences, openVideo, openMusic, onMacMedia = openMac)
+            ImmersivePlayer(session, playback, openVideo, openMusic, onMacMedia = openMac)
         } else {
             WindowPlayer(
                 playback = playback,

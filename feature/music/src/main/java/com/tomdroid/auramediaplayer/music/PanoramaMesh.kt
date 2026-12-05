@@ -27,7 +27,8 @@ internal fun listeningPanorama(): SurfaceEntity.Shape {
             val radial = if (row == 0 || row == rows) 0.0 else 18.0 * cos(elevation)
             val x = if (column == 0 || column == columns) 0.0 else -radial * sin(azimuth)
             positions.put(x.toFloat()).put((18.0 * sin(elevation)).toFloat()).put((-radial * cos(azimuth)).toFloat())
-            texture.put(u).put(v)
+            // SceneCore custom meshes sample the canvas surface from the bottom edge.
+            texture.put(u).put(1f - v)
             if (row < rows && column < columns) {
                 val top = row * (columns + 1) + column
                 val bottom = top + columns + 1

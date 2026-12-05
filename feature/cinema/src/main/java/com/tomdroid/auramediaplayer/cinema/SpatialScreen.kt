@@ -1,5 +1,7 @@
 package com.tomdroid.auramediaplayer.cinema
 
+import com.tomdroid.auramediaplayer.spatial.pointAtReach
+import com.tomdroid.auramediaplayer.spatial.smoothingFraction
 import android.annotation.SuppressLint
 import androidx.xr.runtime.math.Quaternion
 import android.os.SystemClock
@@ -22,6 +24,7 @@ import androidx.xr.runtime.math.Ray
 import androidx.xr.runtime.math.Vector3
 import androidx.xr.scenecore.AnchorSpace
 import androidx.xr.scenecore.Entity
+import androidx.xr.scenecore.ExperimentalSurfaceEntityPixelDimensionsApi
 import androidx.xr.scenecore.EntityMoveListener
 import androidx.xr.scenecore.InputEvent
 import androidx.xr.scenecore.InteractableComponent
@@ -118,6 +121,48 @@ internal class SpatialScreen(
         }
     }
     private val jointPinches = PalmSide.entries.associateWith { JointPinch() }
+    var awaitingCenter by mutableStateOf(false)
+        private set
+    var onCenterConfirmed: (() -> Unit)? = null
+    private val centerArmed = mutableSetOf<PalmSide>()
+    private var centerReticle: SurfaceEntity? = null
+    private var centerSuppressUntil = 0L
+
+    fun beginCenter() {
+        if (awaitingCenter) return
+        resetGestures()
+        awaitingCenter = true
+        centerArmed.clear()
+        hideControls()
+        centerReticle = runCatching {
+            paintedOverlay(session, scene.activitySpace, FloatSize2d(.45f, .13f), IntSize2d(512, 148)) { canvas ->
+                val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                    color = android.graphics.Color.WHITE
+                    strokeWidth = 4f
+                    style = android.graphics.Paint.Style.STROKE
+                }
+                canvas.drawCircle(256f, 74f, 15f, paint)
+                canvas.drawLine(232f, 74f, 243f, 74f, paint)
+                canvas.drawLine(269f, 74f, 280f, 74f, paint)
+                paint.style = android.graphics.Paint.Style.FILL
+                paint.textAlign = android.graphics.Paint.Align.CENTER
+                paint.textSize = 24f
+                canvas.drawText("Look ahead, then pinch to center", 256f, 131f, paint)
+            }.also { node ->
+                lastHead?.let { node.setPose(reticlePose(it), Space.ACTIVITY) }
+                node.setEnabled(lastHead != null)
+            }
+        }.getOrNull()
+    }
+
+    private fun reticlePose(head: Pose) = centeredCinemaPose(head) compose Pose(Vector3(0f, 0f, .34f))
+
+    fun cancelCenter() {
+        awaitingCenter = false
+        centerArmed.clear()
+        centerReticle?.detachFromScene()
+        centerReticle = null
+    }
     private val nativeDownAt = mutableMapOf<PalmSide, Long>()
     private val jointReleaseAt = mutableMapOf<PalmSide, Long>()
     private var nativeFallbackPointer: InputEvent.Pointer? = null
@@ -127,11 +172,32 @@ internal class SpatialScreen(
     private var fadeStarted = 0L
     private var fadeFrom = controlsAlpha
     private var closeOverlayContent = false
-    private var grabbing = false
+    private var grabbing by mutableStateOf(false)
+    private var placementAtGrab: CinemaPlacement? = null
+    var onPlacementCommitted: ((CinemaPlacement) -> Unit)? = null
+
+    fun placement(profile: TheaterProfile? = null) =
+        CinemaPlacement(CinemaShape(scale, curve, verticalCurve), seat, profile)
     private var heldHandles = emptySet<GrabRegion>()
     private val paintedStates = mutableMapOf<GrabRegion, GripStyle>()
     private var lastHead: Pose? = null
     private var viewDistance = CINEMA_VIEW_DISTANCE
+    var seat by mutableStateOf(CinemaSeat())
+        private set
+    val listenerDistance get() = seat.distance
+
+    fun createAudioEmitter(name: String, pose: Pose): Entity = Entity.create(session, name, parent = root, pose = pose)
+
+    fun selectSeat(value: CinemaSeat, reframe: Boolean = false) {
+        if (pinning || (seat == value && !reframe)) return
+        seat = value
+        setFollow(false)
+        recenter(useCurrentView = true)
+    }
+
+    private fun atSeat(center: Pose): Pose = center compose Pose(
+        Vector3(-seat.lateral, 0f, CINEMA_VIEW_DISTANCE - seat.distance),
+    )
     private var geometry = CinemaSurface(width, height, 0)
     private var handles = HandleLayout(geometry, viewDistance)
     private val aimedHandles = mutableMapOf<InputEvent.Pointer, GrabRegion>()
@@ -174,7 +240,7 @@ internal class SpatialScreen(
         var wrist: BodyWrist? = null
         var checkedSecondDown: Long? = null
 
-        fun aimPoint(sample: Ray) = sample.origin + sample.direction.toNormalized() * reach
+        fun aimPoint(sample: Ray) = pointAtReach(sample.origin, sample.direction, reach)
         fun zoomPoint() = if (nativeHand) ray.origin else aimPoint(ray)
     }
     private class BodyWrist(val initial: Pose) {
@@ -216,6 +282,18 @@ internal class SpatialScreen(
     fun updateTrackedGestures(
         eye: Vector3, left: Vector3?, right: Vector3?, leftGap: Float?, rightGap: Float?, now: Long,
     ) {
+        if (awaitingCenter) {
+            if (leftGap != null && leftGap >= .034f) centerArmed.add(PalmSide.LEFT)
+            if (rightGap != null && rightGap >= .034f) centerArmed.add(PalmSide.RIGHT)
+            if ((leftGap != null && leftGap <= .021f && PalmSide.LEFT in centerArmed) ||
+                (rightGap != null && rightGap <= .021f && PalmSide.RIGHT in centerArmed)) {
+                cancelCenter()
+                centerSuppressUntil = now + 600L
+                recenter(useCurrentView = true)
+                onCenterConfirmed?.invoke()
+            }
+            return
+        }
         body?.let { bindBodyWrist(it, leftGap, rightGap) }
         fun update(side: PalmSide, tip: Vector3?, gap: Float?) {
             val tracker = jointPinches.getValue(side)
@@ -476,6 +554,43 @@ internal class SpatialScreen(
     val controlsRecalled get() = recoveredControlsPose != null
     private var controlSize: FloatSize2d? = null
     val surface = entity.getSurface()
+    private var generatedVideo: SurfaceEntity? = null
+    private var generatedVisible = false
+
+    @OptIn(ExperimentalSurfaceEntityPixelDimensionsApi::class)
+    fun createGeneratedVideo(pixels: IntSize2d): SurfaceEntity {
+        val node = SurfaceEntity.create(session, shape = entity.shape, parent = root,
+            stereoMode = SurfaceEntity.StereoMode.SIDE_BY_SIDE)
+        try {
+            node.setEnabled(false)
+            node.setScale(entity.getScale())
+            node.setSurfacePixelDimensions(pixels)
+        } catch (failure: RuntimeException) {
+            node.detachFromScene()
+            throw failure
+        }
+        generatedVideo?.setEnabled(false)
+        generatedVideo = node
+        generatedVisible = false
+        entity.setEnabled(videoVisible)
+        return node
+    }
+
+    fun revealGeneratedVideo(node: SurfaceEntity) {
+        if (generatedVideo !== node || closed) return
+        generatedVisible = true
+        node.setEnabled(videoVisible)
+        entity.setEnabled(false)
+    }
+
+    fun removeGeneratedVideo(node: SurfaceEntity) {
+        if (generatedVideo === node) {
+            generatedVideo = null
+            generatedVisible = false
+            if (!closed) entity.setEnabled(videoVisible)
+        }
+        node.detachFromScene()
+    }
     override var curve by mutableIntStateOf(0)
         private set
     override var verticalCurve by mutableIntStateOf(0)
@@ -522,7 +637,8 @@ internal class SpatialScreen(
             cancelNativePinches()
         }
         captions?.node?.setEnabled(visible && captionCues.isNotEmpty())
-        entity.setEnabled(visible)
+        entity.setEnabled(visible && !generatedVisible)
+        generatedVideo?.setEnabled(visible && generatedVisible)
         movieHitTargets.setVisible(visible)
         updateGrips()
     }
@@ -599,11 +715,15 @@ internal class SpatialScreen(
         cursors.values.forEach { it?.pointAt(null, now) }
     }
 
+    @SuppressLint("RestrictedApi")
     internal fun onVideoInput(
         event: InputEvent, receiver: Entity = entity, handle: GrabRegion? = null, fromJoints: Boolean = false,
         fromMovieTarget: Boolean = false,
     ) {
+        // SceneCore can deliver a queued event after either the cinema or its XR session closed.
+        if (closed || root.isDisposed || receiver.isDisposed || root.parent == null || receiver.parent == null) return
         val now = if (fromJoints) event.timestamp else SystemClock.uptimeMillis()
+        if (awaitingCenter || now < centerSuppressUntil) return
         val handInput = event.source == InputEvent.Source.HANDS || event.source == InputEvent.Source.GAZE_AND_GESTURE
         if (!fromJoints && fallbackPointer != null && handInput &&
             (event.pointerType == fallbackPointer || event.pointerType == InputEvent.Pointer.DEFAULT)) {
@@ -1139,6 +1259,13 @@ internal class SpatialScreen(
             grabbing = active
             updateGrips()
             screenFollow.rebase()
+            if (active) {
+                placementAtGrab = placement()
+            } else {
+                val final = placement()
+                if (placementAtGrab != final) onPlacementCommitted?.invoke(final)
+                placementAtGrab = null
+            }
         }
         if (!active && movieTargetsDirty && !hasNativeInteraction && !closed) layoutMovieTargets()
     }
@@ -1206,18 +1333,27 @@ internal class SpatialScreen(
 
     fun updateView(head: Pose?, launchTarget: Pose?, nowMillis: Long) {
         if (closed) return
-        if (head != null) lastHead = head
+        if (head != null) {
+            lastHead = head
+            centerReticle?.let {
+                it.setPose(reticlePose(head), Space.ACTIVITY)
+                it.setEnabled(true)
+            }
+        }
         if (head == null) {
             launchPlacement.reset()
             screenFollow.resetClock()
         } else if (recenterPending && !pinned && !pinning) {
             if (grabbing || dragging || hasNativeInteraction) return
             if (launchTarget == null || (!useNextTrackedView && !launchPlacement.settled(launchTarget, nowMillis))) return
-            root.setPose(launchTarget, Space.ACTIVITY)
+            root.setPose(atSeat(launchTarget), Space.ACTIVITY)
             root.setEnabled(true)
             Log.d(TAG, "Centered level screen in the tracked view")
             recenterPending = false
-            if (curved && refreshViewDistance()) updateShape()
+            if (viewDistance != listenerDistance) {
+                viewDistance = listenerDistance
+                updateShape()
+            }
         } else if (following && !grabbing && !dragging && !hasNativeInteraction) {
             screenFollow.observe(head)
         }
@@ -1251,16 +1387,9 @@ internal class SpatialScreen(
         val launch = lastHead?.let(::centeredCinemaPose) ?: scene.mainPanelEntity.getPose(Space.ACTIVITY).let { panel ->
             Pose(panel.translation, centeredCinemaPose(panel).rotation)
         }
-        root.setPose(launch, Space.ACTIVITY)
+        root.setPose(atSeat(launch), Space.ACTIVITY)
         root.setEnabled(true)
         Log.d(TAG, "Showing temporary launch panel while waiting for tracking")
-    }
-
-    fun reset() {
-        recenter()
-        resize(1f)
-        bend(0)
-        bendVertically(0)
     }
 
     @SuppressLint("MissingPermission")
@@ -1319,11 +1448,14 @@ internal class SpatialScreen(
     }
 
     fun dispose() {
+        if (closed) return
         closed = true
+        cancelCenter()
         movable.removeMoveListener(moveListener)
         captions?.node?.detachFromScene()
         grips.values.forEach { it.detachFromScene() }
         movieHitTargets.close()
+        generatedVideo?.let { runCatching { it.setEnabled(false) } }
         entity.detachFromScene()
         root.detachFromScene()
         anchorSpace?.anchor?.detach()
@@ -1373,6 +1505,10 @@ internal class SpatialScreen(
                 geometry = CinemaSurface(width * scale, height * scale, 0)
                 entity.shape = flatShape()
             }
+        }
+        generatedVideo?.let { node ->
+            if (node.shape != entity.shape) node.shape = entity.shape
+            node.setScale(entity.getScale())
         }
         movieTargetsDirty = true
         if (!grabbing && !hasNativeInteraction) layoutMovieTargets()

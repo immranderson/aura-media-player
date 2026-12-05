@@ -5,10 +5,6 @@ import androidx.xr.runtime.math.Quaternion
 import androidx.xr.runtime.math.Vector3
 import kotlin.math.exp
 import kotlin.math.abs
-import kotlin.math.pow
-
-internal fun smoothingFraction(elapsedMillis: Long, halfLifeMillis: Float): Float =
-    1f - 0.5f.pow(elapsedMillis.coerceIn(0L, 100L) / halfLifeMillis)
 
 internal class PoseMedian(initial: Pose) {
     private var older = initial

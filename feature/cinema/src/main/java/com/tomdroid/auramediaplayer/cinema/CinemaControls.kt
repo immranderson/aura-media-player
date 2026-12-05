@@ -14,6 +14,8 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -21,9 +23,11 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
+import com.tomdroid.auramediaplayer.cinema.depth.DepthVideoStatus
 import com.tomdroid.auramediaplayer.playback.LocalPlayback
 import com.tomdroid.auramediaplayer.playback.StereoLayout
 import com.tomdroid.auramediaplayer.playerui.PlaybackButton
+import com.tomdroid.auramediaplayer.playerui.HintIconButton
 import com.tomdroid.auramediaplayer.playerui.R as PlayerR
 import com.tomdroid.auramediaplayer.playerui.SeekBar
 import com.tomdroid.auramediaplayer.playerui.TrackButtons
@@ -40,6 +44,8 @@ internal fun PlaybackBar(
     onTracks: (Int) -> Unit,
     onMore: () -> Unit,
     onHide: () -> Unit,
+    compareIn2d: Boolean,
+    onCompare: (() -> Unit)?,
 ) {
     Column(Modifier.height(130.dp).fillMaxWidth()) {
         SeekBar(playback, Modifier.fillMaxWidth().height(80.dp), largeTarget = true)
@@ -50,18 +56,17 @@ internal fun PlaybackBar(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             PlaybackButton(playback)
-            FilterChip(
-                selected = following,
-                enabled = placementEnabled,
-                onClick = onFollow,
-                label = { Text(stringResource(R.string.follow)) },
-            )
-            TextButton(onClick = onCenter, enabled = placementEnabled) { Text(stringResource(R.string.center_screen)) }
+            HintIconButton(if (following) "Stop following" else stringResource(R.string.follow),
+                R.drawable.ic_follow, onFollow, placementEnabled)
+            HintIconButton(stringResource(R.string.center_screen), R.drawable.ic_center, onCenter, placementEnabled)
             Spacer(Modifier.weight(1f))
+            if (onCompare != null) {
+                DepthComparisonButton(compareIn2d, onCompare)
+            }
             TrackButtons(onTracks)
-            TextButton(onClick = onOpen) { Text(stringResource(PlayerR.string.open_video)) }
-            TextButton(onClick = onMore) { Text(stringResource(R.string.more)) }
-            TextButton(onClick = onHide) { Text(stringResource(R.string.hide_controls)) }
+            HintIconButton(stringResource(PlayerR.string.open_video), R.drawable.ic_file, onOpen)
+            HintIconButton(stringResource(R.string.more), R.drawable.ic_more, onMore)
+            HintIconButton(stringResource(R.string.hide_controls), R.drawable.ic_hide, onHide)
         }
     }
 }
@@ -93,7 +98,7 @@ internal fun StereoOptions(playback: LocalPlayback) {
 }
 
 @Composable
-internal fun ScreenOptions(screen: SpatialScreen) {
+internal fun ScreenOptions(screen: SpatialScreen, onCommit: () -> Unit) {
     Column(Modifier.fillMaxWidth()) {
         ValueSlider(
             label = R.string.curve,
@@ -104,6 +109,7 @@ internal fun ScreenOptions(screen: SpatialScreen) {
             steps = 0,
             enabled = screen.curveAvailable,
             onChange = { screen.bend(it.roundToInt()) },
+            onFinished = onCommit,
             modifier = Modifier.fillMaxWidth(),
         )
         ValueSlider(
@@ -115,6 +121,7 @@ internal fun ScreenOptions(screen: SpatialScreen) {
             steps = 0,
             enabled = screen.curveAvailable,
             onChange = { screen.bendVertically(it.roundToInt()) },
+            onFinished = onCommit,
             modifier = Modifier.fillMaxWidth(),
         )
         val smaller = stringResource(R.string.smaller)
@@ -123,7 +130,7 @@ internal fun ScreenOptions(screen: SpatialScreen) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(screenWidth, Modifier.weight(1f))
             TextButton(
-                onClick = { screen.resize(scaledScreen(screen.scale, 0.8f)) },
+                onClick = { screen.resize(scaledScreen(screen.scale, 0.8f)); onCommit() },
                 enabled = screen.scale > MIN_SCREEN_SCALE,
                 modifier = Modifier.semantics {
                     contentDescription = smaller
@@ -131,15 +138,12 @@ internal fun ScreenOptions(screen: SpatialScreen) {
                 },
             ) { Text("−") }
             TextButton(
-                onClick = { screen.resize(scaledScreen(screen.scale, 1.25f)) },
+                onClick = { screen.resize(scaledScreen(screen.scale, 1.25f)); onCommit() },
                 modifier = Modifier.semantics {
                     contentDescription = larger
                     stateDescription = screenWidth
                 },
             ) { Text("+") }
-            TextButton(onClick = screen::reset, enabled = !screen.pinning) {
-                Text(stringResource(R.string.reset_screen))
-            }
         }
     }
 }
@@ -192,4 +196,152 @@ internal fun Hint(message: Int) {
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         style = MaterialTheme.typography.bodyMedium,
     )
+}
+
+@Composable
+internal fun CinemaPresetOptions(
+    screen: SpatialScreen,
+    state: CinemaPresetState,
+    audio: CinemaAudioMode,
+    selectedProfile: TheaterProfile?,
+    onAudio: (CinemaAudioMode) -> Unit,
+    onProfile: (TheaterProfile) -> Unit,
+    onSeat: (CinemaSeat) -> Unit,
+    onPreset: (CinemaPreset) -> Unit,
+    accept: (CinemaPresetIntent) -> Unit,
+) {
+    var naming by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    var updating by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<CinemaPreset?>(null) }
+    var name by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf("") }
+    Column {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Screen presets", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+            TextButton(onClick = { onProfile(TheaterProfile.THEATER) }, enabled = !screen.pinning) {
+                Text(stringResource(R.string.reset_screen))
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Audio", style = MaterialTheme.typography.titleSmall)
+            CinemaAudioMode.entries.forEach { mode ->
+                FilterChip(audio == mode, { onAudio(mode) }, { Text(mode.title) })
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            TheaterProfile.entries.forEach { profile ->
+                FilterChip(
+                    selected = profile == selectedProfile,
+                    onClick = { onProfile(profile) },
+                    label = { Text(profile.title) },
+                    enabled = !screen.pinning,
+                )
+            }
+            TextButton(onClick = { updating = null; name = ""; naming = true }) { Text("Save preset") }
+        }
+        if (selectedProfile != null) {
+            val standard = selectedProfile.shape(screen.widthInMeters / screen.scale)
+            if (kotlin.math.abs(standard.scale - screen.scale) > .001f || standard.horizontal != screen.curve ||
+                standard.vertical != screen.verticalCurve || selectedProfile.seat != screen.seat) {
+                Text(stringResource(R.string.profile_modified), style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            SeatRow.entries.forEach { row ->
+                FilterChip(screen.seat.row == row, { onSeat(screen.seat.copy(row = row)) }, { Text(row.title) })
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            SeatColumn.entries.forEach { column ->
+                FilterChip(screen.seat.column == column, { onSeat(screen.seat.copy(column = column)) }, { Text(column.title) })
+            }
+        }
+        state.presets.forEach { preset ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(modifier = Modifier.weight(1f), onClick = { onPreset(preset) }, enabled = !screen.pinning) { Text(preset.name, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) }
+                val isDefault = state.defaultId == preset.id
+                FilterChip(isDefault, { accept(CinemaPresetIntent.SetDefault(if (isDefault) null else preset.id)) },
+                    { Text(if (isDefault) "Default" else "Set default") })
+                TextButton(onClick = { updating = preset; name = preset.name; naming = true }) { Text("Update") }
+                TextButton(onClick = { accept(CinemaPresetIntent.Delete(preset.id)) }) { Text("Delete") }
+            }
+        }
+    }
+    if (naming) {
+        val editing = updating
+        val nameExists = state.presets.any { it.id != editing?.id && it.name.equals(name.trim(), ignoreCase = true) }
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { naming = false },
+            title = { Text(if (editing == null) "Save screen preset" else "Update screen preset") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (editing != null) Text("Save the current screen, seat, and audio settings to this preset.")
+                    androidx.compose.material3.OutlinedTextField(
+                        value = name, onValueChange = { name = it }, label = { Text("Name") }, singleLine = true,
+                        isError = nameExists,
+                        supportingText = if (nameExists) {{ Text("A preset with this name already exists") }} else null,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = name.isNotBlank() && !nameExists, onClick = {
+                    val shape = CinemaShape(screen.scale, screen.curve, screen.verticalCurve)
+                    if (editing == null) {
+                        accept(CinemaPresetIntent.Save(CinemaPreset(name, shape, screen.seat, audio)))
+                    } else {
+                        accept(CinemaPresetIntent.Update(editing.copy(name = name, shape = shape, seat = screen.seat, audio = audio)))
+                    }
+                    naming = false
+                }) { Text(if (editing == null) "Save" else "Update") }
+            },
+            dismissButton = { TextButton(onClick = { naming = false }) { Text("Cancel") } },
+        )
+    }
+}
+
+
+@Composable
+internal fun DepthOptions(
+    enabled: Boolean,
+    strength: Float,
+    sourceIsStereo: Boolean,
+    status: DepthVideoStatus,
+    onEnabled: (Boolean) -> Unit,
+    onStrength: (Float) -> Unit,
+    onStrengthFinished: () -> Unit,
+    compareIn2d: Boolean,
+    onCompare: (() -> Unit)?,
+    synthesis: DepthSynthesis,
+    onSynthesis: (DepthSynthesis) -> Unit,
+) {
+    Column {
+        GestureSwitch(R.string.generated_depth, enabled && !sourceIsStereo, enabled = !sourceIsStereo,
+            onChange = onEnabled)
+        if (sourceIsStereo) {
+            Text(stringResource(R.string.generated_depth_stereo), style = MaterialTheme.typography.bodySmall)
+        } else if (enabled) {
+            val message = when (status) {
+                DepthVideoStatus.STARTING -> R.string.generated_depth_starting
+                DepthVideoStatus.UNAVAILABLE -> R.string.generated_depth_unavailable
+                else -> null
+            }
+            message?.let { Text(stringResource(it), style = MaterialTheme.typography.bodySmall) }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (choice in DepthSynthesis.entries) {
+                    val name = stringResource(if (choice == DepthSynthesis.SMOOTH) R.string.depth_smooth else R.string.depth_edge_aware)
+                    FilterChip(selected = synthesis == choice, onClick = { onSynthesis(choice) }, label = { Text(name) })
+                }
+                onCompare?.let { DepthComparisonButton(compareIn2d, it) }
+            }
+            ValueSlider(R.string.generated_depth_strength,
+                stringResource(R.string.generated_depth_percent, (strength * 100).roundToInt()),
+                strength, .1f..1f, steps = 0, onChange = onStrength, onFinished = onStrengthFinished)
+        }
+    }
+}
+
+@Composable
+private fun DepthComparisonButton(compareIn2d: Boolean, onCompare: () -> Unit) {
+    val action = stringResource(if (compareIn2d) R.string.depth_show_3d else R.string.depth_show_2d)
+    FilterChip(selected = compareIn2d, onClick = onCompare,
+        label = { Text(stringResource(if (compareIn2d) R.string.depth_2d else R.string.depth_3d)) },
+        modifier = Modifier.semantics { contentDescription = action })
 }

@@ -1,5 +1,8 @@
 package com.tomdroid.auramediaplayer.music
 
+import com.tomdroid.auramediaplayer.spatialaudio.SpeakerRoute
+import com.tomdroid.auramediaplayer.spatialaudio.SpeakerStatus
+import android.util.Log
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -33,7 +36,6 @@ import androidx.xr.runtime.math.Vector3
 import androidx.xr.scenecore.scene
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
 import java.util.Locale
 
@@ -52,28 +54,26 @@ fun MusicPlayer(
     var hideControls by rememberSaveable { mutableStateOf(false) }
     var returnToWindow by rememberSaveable { mutableStateOf(false) }
     var spaceError by remember { mutableStateOf(false) }
-    // Retain the old enum value for saved instances, but open the calmer scene instead.
-    var savedScene by rememberSaveable { mutableStateOf(ListeningScene.RESONANCE) }
-    val visual = savedScene.takeUnless { it == ListeningScene.KALEIDOSCOPE } ?: ListeningScene.RESONANCE
+    val listening: ListeningSpaceViewModel = viewModel()
+    val listeningState by listening.state.collectAsStateWithLifecycle()
+    val visual = listeningState.scene.takeUnless { session == null && it == ListeningScene.GARDEN }
+        ?: ListeningScene.RESONANCE
     var controlsRecall by remember { mutableIntStateOf(0) }
-    var menuRecalled by remember { mutableStateOf(false) }
     var device by remember(session) { mutableStateOf<ArDevice?>(null) }
     var controlPose by remember(session) { mutableStateOf<Pose?>(null) }
     var floatingControlsReady by remember(session) { mutableStateOf(false) }
     var zoom by rememberSaveable { mutableFloatStateOf(1f) }
-    var sceneMenu by remember { mutableStateOf(false) }
-    var gardens by remember(session) { mutableStateOf(listOf(Garden(1, GardenStyle.CRYSTALS, SpeakerRoute.MIX))) }
-    var nextGardenId by remember(session) { mutableIntStateOf(2) }
-    val placements = remember(session) { mutableMapOf<Int, Pose>() }
+    val gardens = listeningState.gardens
+    val placements = remember(session, listeningState.layoutRevision) { listeningState.initialPoses.toMutableMap() }
     var spatialSound by rememberSaveable { mutableStateOf(true) }
     var speakerStatus by remember(session) { mutableStateOf(SpeakerStatus.OFF) }
+    var speakerTest by remember(session) { mutableStateOf<Pair<Int, Int>?>(null) }
 
     fun addGarden(style: GardenStyle, route: SpeakerRoute = SpeakerRoute.OFF) {
-        gardens = gardens + Garden(nextGardenId++, style, route)
+        listening.accept(ListeningIntent.Add(style, route))
     }
     fun speakerPreset(routes: List<SpeakerRoute>) {
-        while (gardens.size < routes.size) addGarden(GardenStyle.entries[gardens.size % GardenStyle.entries.size])
-        gardens = gardens.mapIndexed { index, garden -> garden.copy(route = routes.getOrElse(index) { SpeakerRoute.OFF }) }
+        listening.accept(ListeningIntent.SetRoutes(routes))
         spatialSound = true
     }
     val capabilities = LocalSpatialCapabilities.current
@@ -102,11 +102,11 @@ fun MusicPlayer(
         importTarget = state.selectedId
         picker.launch(arrayOf("audio/*"))
     }
-    fun leaveSpace() {
+    fun leaveSpace(homeSpace: Boolean = true) {
         surround = false
         hideControls = false
-        menuRecalled = false
-        if (returnToWindow) session?.scene?.requestHomeSpace()
+        controlPose = null
+        if (homeSpace) session?.scene?.requestHomeSpace()
         returnToWindow = false
     }
     fun enterSpace() {
@@ -115,8 +115,7 @@ fun MusicPlayer(
         spaceError = false
         if (!surround) returnToWindow = !capabilities.isSpatialUiEnabled
         surround = true
-        hideControls = true
-        menuRecalled = false
+        hideControls = false
         if (!capabilities.isContent3dEnabled) session.scene.requestFullSpace()
     }
     LaunchedEffect(sharedTrack) {
@@ -162,47 +161,63 @@ fun MusicPlayer(
     }
     if (inSpace) {
         LaunchedEffect(controlsRecall, device, hideControls) {
-            if (hideControls) {
-                controlPose = null
-                return@LaunchedEffect
-            }
+            controlPose = null
+            if (hideControls) return@LaunchedEffect
             val tracking = device ?: return@LaunchedEffect
-            val head = withTimeoutOrNull(800L) { tracking.state.first { it.trackingState == TrackingState.TRACKING }.devicePose }
-                ?: return@LaunchedEffect
+            val head = tracking.state.first { it.trackingState == TrackingState.TRACKING }.devicePose
             val forward = head.forward
             val up = if (abs(forward dot Vector3.Up) > .995f) head.up else Vector3.Up
             val target = Pose(head.translation + forward * 1.45f, Quaternion.fromLookTowards(-forward, up))
             controlPose = session.scene.perceptionSpace.transformPoseTo(target, session.scene.activitySpace)
         }
     }
-    BackHandler {
+    fun handleBack() {
         when {
-            inSpace && (hideControls || !menuRecalled) -> {
-                menuRecalled = true
+            inSpace && hideControls -> {
                 controlsRecall++
                 hideControls = false
+                Log.d("MusicSpace", "Back recalled the listening controls")
             }
-            surround -> leaveSpace()
+            surround -> {
+                Log.d("MusicSpace", "Back exited the listening space")
+                leaveSpace()
+            }
             else -> onVideo()
         }
     }
+    BackHandler(onBack = ::handleBack)
+    var ready by remember(session, inSpace, visual == ListeningScene.GARDEN) { mutableStateOf(false) }
     if (inSpace) {
-        var ready by remember(session, visual == ListeningScene.GARDEN) { mutableStateOf(false) }
         val failure = { spaceError = true; leaveSpace() }
         if (visual == ListeningScene.GARDEN) {
-            TerrariumScene(session, music, gardens, placements, controlPose, spatialSound, capabilities.isSpatialAudioEnabled,
+            TerrariumScene(session, music, gardens, placements, listeningState.layoutRevision, controlPose, listenerPose = {
+                device?.state?.value?.takeIf { it.trackingState == TrackingState.TRACKING }?.devicePose?.let {
+                    session.scene.perceptionSpace.transformPoseTo(it, session.scene.activitySpace)
+                }
+            }, spatialSound, capabilities.isSpatialAudioEnabled, speakerTest,
                 onAudioStatus = { speakerStatus = it }, ready = { ready = true }, onUnavailable = failure)
         } else {
             SurroundScene(session, music, visual, zoom, controlsOpen = !hideControls, onZoom = { zoom = it }, ready = { ready = true },
-                showControls = { hideControls = false }, onUnavailable = failure)
+                viewerPose = {
+                    device?.state?.value?.takeIf { it.trackingState == TrackingState.TRACKING }?.devicePose?.let {
+                        session.scene.perceptionSpace.transformPoseTo(it, session.scene.activitySpace)
+                    }
+                }, showControls = {
+                    controlsRecall++
+                    hideControls = false
+                }, onUnavailable = failure)
         }
-        val hideMainPanel = floatingControlsReady || (ready && hideControls)
-        DisposableEffect(session, hideMainPanel) {
-            val panel = session.scene.mainPanelEntity
-            val previous = panel.isEnabled()
-            if (hideMainPanel) panel.setEnabled(false)
-            onDispose { panel.setEnabled(previous) }
-        }
+    }
+    val floatingPose = controlPose.takeIf { inSpace && !hideControls }
+    val showFloating = floatingPose != null && floatingControlsReady
+    val hideMainPanel = inSpace && (showFloating || ready && hideControls)
+    val mainPanel = session?.scene?.mainPanelEntity
+    DisposableEffect(mainPanel) {
+        val previous = mainPanel?.isEnabled()
+        onDispose { if (previous != null) runCatching { mainPanel.setEnabled(previous) } }
+    }
+    SideEffect {
+        if (mainPanel != null && mainPanel.isEnabled() == hideMainPanel) mainPanel.setEnabled(!hideMainPanel)
     }
 
     val controls: @Composable () -> Unit = {
@@ -210,8 +225,11 @@ fun MusicPlayer(
             Column(Modifier.safeDrawingPadding().fillMaxSize().padding(horizontal = 20.dp, vertical = 8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Music", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                    if (surround) {
+                        TextButton(onClick = { leaveSpace() }) { Text("Exit listening space") }
+                    }
                     onMacMedia?.let { TextButton(onClick = it) { Text("Mac media") } }
-                    TextButton(onClick = { if (surround) leaveSpace(); onVideo() }) { Text("Video player") }
+                    TextButton(onClick = { if (surround) leaveSpace(returnToWindow); onVideo() }) { Text("Video player") }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(selected = !library, onClick = { enterSpace() }, label = { Text("Listen") })
@@ -222,35 +240,20 @@ fun MusicPlayer(
                         modifier = Modifier.weight(1f))
                 } else {
                     if (!inSpace && visual != ListeningScene.GARDEN) SpacePreview(music, visual, Modifier.weight(1f).fillMaxWidth())
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box {
-                            TextButton(onClick = { sceneMenu = true }) { Text(visual.title + " ▾") }
-                            DropdownMenu(sceneMenu, onDismissRequest = { sceneMenu = false }) {
-                                ListeningScene.entries.filter {
-                                    it != ListeningScene.KALEIDOSCOPE && (session != null || it != ListeningScene.GARDEN)
-                                }.forEach { option ->
-                                    DropdownMenuItem(text = { Text(option.title) }, onClick = {
-                                        savedScene = option
-                                        zoom = 1f
-                                        sceneMenu = false
-                                        enterSpace()
-                                    })
-                                }
-                            }
-                        }
-                        if (visual != ListeningScene.GARDEN && zoom != 1f) {
-                            TextButton(onClick = { zoom = 1f }) { Text("Reset zoom") }
-                        }
+                    SceneChoices(visual, session != null) { option ->
+                        listening.accept(ListeningIntent.ChooseScene(option))
+                        zoom = 1f
                     }
                     if (state.queue.isEmpty()) {
                         TextButton(onClick = addSongs, enabled = !state.importing) { Text("Add music") }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (session != null) {
-                            TextButton(onClick = {
-                                if (surround) leaveSpace() else enterSpace()
-                            }) { Text(if (surround) "Exit listening space" else "Enter listening space") }
+                            if (!surround) TextButton(onClick = { enterSpace() }) { Text("Enter listening space") }
                             if (inSpace) TextButton(onClick = { hideControls = true }) { Text("Hide controls") }
+                            if (visual != ListeningScene.GARDEN && zoom != 1f) {
+                                TextButton(onClick = { zoom = 1f }) { Text("Reset zoom") }
+                            }
                         }
                     }
                     if (inSpace) Text(if (visual == ListeningScene.GARDEN) "Pinch and drag a terrarium to place it. Press Back for controls."
@@ -260,20 +263,40 @@ fun MusicPlayer(
                 if (!library && visual == ListeningScene.GARDEN) {
                     TerrariumControls(gardens, spatialSound, speakerStatus, onSpatialSound = { spatialSound = it },
                         onAdd = { addGarden(it) },
-                        onEdit = { edited -> gardens = gardens.map { if (it.id == edited.id) edited else it } },
-                        onRemove = { removed -> gardens = gardens.filterNot { it.id == removed.id } },
-                        onPreset = ::speakerPreset, modifier = Modifier.weight(1f, fill = false))
+                        onEdit = { edited -> listening.accept(ListeningIntent.Edit(edited)) },
+                        onRemove = { removed -> listening.accept(ListeningIntent.Remove(removed.id)) },
+                        onPreset = ::speakerPreset, layouts = listeningState.layouts,
+                        onSave = { listening.accept(ListeningIntent.SaveLayout(it, placements.toMap())) },
+                        onLoad = { listening.accept(ListeningIntent.LoadLayout(it)) },
+                        onDelete = { listening.accept(ListeningIntent.DeleteLayout(it)) },
+                        onTest = { id -> speakerTest = id to ((speakerTest?.second ?: 0) + 1) }, modifier = Modifier.weight(1f, fill = false))
                 }
                 state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                if (state.queue.isNotEmpty()) Transport(music) { if (!state.wantsPlayback) enterSpace(); music.accept(MusicIntent.Toggle) }
+                if (state.queue.isNotEmpty()) Transport(music) { music.accept(MusicIntent.Toggle) }
             }
         }
     }
-    if (inSpace && !hideControls) {
-        MusicControlsPanel(session, controlPose, ready = { floatingControlsReady = it }, content = controls)
+    if (session != null && floatingPose != null) {
+        MusicControlsPanel(session, floatingPose, ready = { floatingControlsReady = it },
+            onBack = ::handleBack, content = controls)
     }
-    if (!floatingControlsReady) controls()
+    if (!showFloating) controls()
 
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SceneChoices(selected: ListeningScene, canPlaceObjects: Boolean, onSelect: (ListeningScene) -> Unit) {
+    FlowRow(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        ListeningScene.entries.filter {
+            it != ListeningScene.KALEIDOSCOPE && (canPlaceObjects || it != ListeningScene.GARDEN)
+        }.forEach { option ->
+            FilterChip(selected = option == selected, onClick = { onSelect(option) }, label = { Text(option.title) })
+        }
+    }
 }
 
 @Composable

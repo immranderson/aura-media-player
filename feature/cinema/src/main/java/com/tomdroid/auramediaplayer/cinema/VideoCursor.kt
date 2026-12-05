@@ -1,5 +1,6 @@
 package com.tomdroid.auramediaplayer.cinema
 
+import com.tomdroid.auramediaplayer.spatial.smoothingFraction
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Path

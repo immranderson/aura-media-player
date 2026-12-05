@@ -1,5 +1,6 @@
 package com.tomdroid.auramediaplayer.cinema
 
+import com.tomdroid.auramediaplayer.spatial.smoothingFraction
 import androidx.xr.arcore.Hand
 import androidx.xr.arcore.HandJointType
 import androidx.xr.arcore.HandJointType.INDEX_PROXIMAL

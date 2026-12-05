@@ -12,5 +12,5 @@ import dagger.hilt.android.scopes.ViewModelScoped
 internal object PlaybackModule {
     @Provides
     @ViewModelScoped
-    fun providePlayer(factory: LocalPlayerFactory): Player = factory.video()
+    fun providePlayer(factory: LocalPlayerFactory, decodedAudio: DecodedAudio): Player = factory.video(decodedAudio)
 }

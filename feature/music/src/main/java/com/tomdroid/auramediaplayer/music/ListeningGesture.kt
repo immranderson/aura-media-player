@@ -6,7 +6,7 @@ import kotlin.math.asin
 import kotlin.math.exp
 
 internal enum class ListeningScene(val title: String, val shaderId: Float) {
-    KALEIDOSCOPE("Pulse kaleidoscope", 3f), HELIX("Helix flight", 1f), PRISM("Prism tunnel", 2f), RESONANCE("Resonance", 0f), GARDEN("Terrariums", 0f)
+    KALEIDOSCOPE("Pulse kaleidoscope", 3f), HELIX("Helix flight", 1f), PRISM("Prism tunnel", 2f), RESONANCE("Resonance", 0f), CAMP("Constellation Camp", 4f), AURORA("Aurora Lake", 5f), GARDEN("Terrariums", 0f)
 }
 
 /** Latch travel beyond the dead zone so moving back to the start cannot turn a drag into a tap. */

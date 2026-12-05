@@ -1,5 +1,9 @@
 package com.tomdroid.auramediaplayer.music
 
+import com.tomdroid.auramediaplayer.spatialaudio.SpeakerRoute
+import com.tomdroid.auramediaplayer.spatialaudio.SpeakerCrossover
+import com.tomdroid.auramediaplayer.playback.PcmBlock
+import com.tomdroid.auramediaplayer.playback.publishPcm
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.PI
@@ -23,6 +27,29 @@ class SpeakerSignalTest {
         val mono = PcmBlock(1, 0, rate, 1, shortArrayOf(8000, -6000))
         val outputs = SpeakerCrossover(rate).split(mono, routes)
         assertTrue(outputs[0].contentEquals(outputs[1]))
+    }
+
+    @Test fun surroundKeepsDialogueAndLfeSeparateAndMapsEightChannelSides() {
+        val routes = listOf(SpeakerRoute.CENTER, SpeakerRoute.LFE, SpeakerRoute.SURROUND_LEFT,
+            SpeakerRoute.SURROUND_RIGHT, SpeakerRoute.BACK_LEFT, SpeakerRoute.BACK_RIGHT)
+        val samples = shortArrayOf(0, 0, 1000, 2000, 3000, 4000, 5000, 6000)
+        val output = SpeakerCrossover(rate).split(PcmBlock(1, 0, rate, 8, samples), routes)
+        assertEquals(listOf(880, 1760, 4400, 5280, 2640, 3520), output.map { it[0].toInt() })
+        val six = SpeakerCrossover(rate).split(PcmBlock(1, 0, rate, 6, samples.copyOf(6)), routes.take(4))
+        assertEquals(listOf(880, 1760, 2640, 3520), six.map { it[0].toInt() })
+    }
+
+    @Test fun screenStereoKeepsLeftAndRightAndFoldsDialogueIntoBothSpeakers() {
+        val routes = listOf(SpeakerRoute.SCREEN_LEFT, SpeakerRoute.SCREEN_RIGHT)
+        val stereo = PcmBlock(1, 0, rate, 2, shortArrayOf(5000, 0, 0, -5000))
+        val (left, right) = SpeakerCrossover(rate).split(stereo, routes)
+        assertEquals(listOf(4400, 0), left.map { it.toInt() })
+        assertEquals(listOf(0, -4400), right.map { it.toInt() })
+
+        val dialogue = PcmBlock(1, 0, rate, 6, shortArrayOf(0, 0, 6000, 0, 0, 0))
+        val (dialogueLeft, dialogueRight) = SpeakerCrossover(rate).split(dialogue, routes)
+        assertTrue(dialogueLeft.single() > 1000)
+        assertEquals(dialogueLeft.single(), dialogueRight.single())
     }
 
     @Test fun bandsSeparateTonesAndRecombineWithoutDroppingPartsOfTheSignal() {

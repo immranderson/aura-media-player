@@ -1,0 +1,103 @@
+package com.tomdroid.auramediaplayer.cinema.depth
+
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.PixelFormat
+import android.graphics.RectF
+import android.media.ImageReader
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import java.nio.ByteBuffer
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class MovieDepthDeviceTest {
+    @Test
+    fun bundledModelProducesNonuniformDepthOnTheDevice() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val pixels = ByteBuffer.allocateDirect(DEPTH_SIZE * DEPTH_SIZE * 4)
+        for (y in 0 until DEPTH_SIZE) {
+            for (x in 0 until DEPTH_SIZE) {
+                val roadWidth = (DEPTH_SIZE - y) / 2
+                val pillar = x in 34..68 && y in 24..200
+                val road = kotlin.math.abs(x - 128) < roadWidth && y < 128
+                val color = when {
+                    pillar -> intArrayOf(178, 65, 30)
+                    road -> intArrayOf(58, 65, 70)
+                    y > 128 -> intArrayOf(110, 145, 191)
+                    else -> intArrayOf(55, 102, 43)
+                }
+                color.forEach { pixels.put(it.toByte()) }
+                pixels.put(255.toByte())
+            }
+        }
+        MovieDepthEstimator(context).use { model ->
+            val depth = checkNotNull(model.estimate(pixels))
+            assertEquals(DEPTH_SIZE * DEPTH_SIZE, depth.size)
+            assertTrue("The model should distinguish more than a few depth levels", depth.toSet().size > 16)
+        }
+    }
+
+    @Test
+    fun aMovieFrameReachesThePackedStereoOutputSurface() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        ImageReader.newInstance(256, 128, PixelFormat.RGBA_8888, 3).use { output ->
+            coroutineScope {
+                val renderer = StereoVideoBridge(context, this, output.surface, 256, 128)
+                try {
+                    val source = withTimeout(7000L) { renderer.start() }
+                    val canvas = source.lockCanvas(null)
+                    try {
+                        canvas.drawColor(Color.BLUE)
+                        val paint = Paint().apply { color = Color.RED }
+                        canvas.drawRect(RectF(25f, 30f, 100f, 95f), paint)
+                    } finally { source.unlockCanvasAndPost(canvas) }
+                    withTimeout(6000L) { renderer.awaitFirstFrame() }
+                    val image = withTimeout(2000L) {
+                        var frame = output.acquireLatestImage()
+                        while (frame == null) {
+                            kotlinx.coroutines.delay(20)
+                            frame = output.acquireLatestImage()
+                        }
+                        frame
+                    }
+                    image.use {
+                        assertEquals(256, it.width)
+                        assertEquals(128, it.height)
+                        val plane = it.planes.single()
+                        for (x in listOf(62, 190)) {
+                            val pixel = 64 * plane.rowStride + x * plane.pixelStride
+                            val red = plane.buffer.get(pixel).toInt() and 255
+                            val blue = plane.buffer.get(pixel + 2).toInt() and 255
+                            assertTrue("The source rectangle reaches both eye buffers", red > blue)
+                        }
+                    }
+                    renderer.setPresentation(flat = true, paused = true)
+                    val comparison = withTimeout(2000L) {
+                        var frame = output.acquireLatestImage()
+                        while (frame == null) {
+                            kotlinx.coroutines.delay(20)
+                            frame = output.acquireLatestImage()
+                        }
+                        frame
+                    }
+                    comparison.use {
+                        val plane = it.planes.single()
+                        for (x in listOf(20, 62, 100)) {
+                            val pixel = 64 * plane.rowStride + x * plane.pixelStride
+                            assertEquals(plane.buffer.getInt(pixel), plane.buffer.getInt(pixel + 128 * plane.pixelStride))
+                        }
+                    }
+                } finally {
+                    renderer.close()
+                }
+            }
+        }
+    }
+}

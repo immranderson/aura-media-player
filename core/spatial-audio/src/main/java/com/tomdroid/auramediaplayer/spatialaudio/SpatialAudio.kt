@@ -1,4 +1,7 @@
-package com.tomdroid.auramediaplayer.music
+package com.tomdroid.auramediaplayer.spatialaudio
+
+import com.tomdroid.auramediaplayer.playback.PcmBlock
+import kotlinx.coroutines.flow.MutableStateFlow
 
 import android.media.AudioAttributes
 import android.media.AudioFormat
@@ -20,12 +23,19 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.math.sin
+import kotlin.math.PI
 
-internal data class TerrariumSpeaker(val entity: Entity, val route: SpeakerRoute)
+data class TerrariumSpeaker(
+    val entity: Entity,
+    val route: SpeakerRoute,
+    val gain: Float = 1f,
+    val trebleGain: Float? = null,
+)
 
-internal enum class SpeakerStatus { OFF, READY, PLAYING, UNAVAILABLE }
+enum class SpeakerStatus { OFF, READY, PLAYING, UNAVAILABLE }
 
-private data class SpeakerClock(val position: Long, val playing: Boolean, val revision: Int)
+data class SpeakerClock(val position: Long, val playing: Boolean, val revision: Int)
 
 private fun pointTrack(session: Session, entity: Entity, rate: Int): AudioTrack {
     val minimum = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
@@ -55,19 +65,27 @@ private fun pointTrack(session: Session, entity: Entity, rate: Int): AudioTrack 
  * The Media3 sink remains the transport clock. Mono point sources consume copies of its decoded
  * audio, a short distance ahead of the audible position. Only one output path is audible at a time.
  */
-internal suspend fun runTerrariumAudio(
+suspend fun runSpatialAudio(
     session: Session,
-    music: MusicViewModel,
+    pcmInput: MutableStateFlow<Channel<PcmBlock>?>,
+    decoderEpochFlow: StateFlow<Int>,
+    clockSnapshot: () -> SpeakerClock,
+    usePointSources: (Boolean) -> Unit,
     speakers: StateFlow<List<TerrariumSpeaker>>,
     status: (SpeakerStatus) -> Unit,
+    acceptedChannelCounts: Set<Int>? = null,
+    routeForChannels: (SpeakerRoute, Int) -> Boolean = { route, channels ->
+        channels != 6 || (route != SpeakerRoute.BACK_LEFT && route != SpeakerRoute.BACK_RIGHT)
+    },
 ) {
     val input = Channel<PcmBlock>(capacity = 96, onBufferOverflow = BufferOverflow.DROP_OLDEST)
-    music.spectrum.spatialInput.value = input
-    music.usePointSources(false)
+    pcmInput.value = input
+    usePointSources(false)
     status(SpeakerStatus.READY)
     try {
         withContext(Dispatchers.IO) {
             val tracks = linkedMapOf<Entity, AudioTrack>()
+            val trebleFilters = mutableMapOf<Entity, SpeakerTreble>()
             var rate = 0
             var decoderEpoch = -1
             var revision = -1
@@ -78,7 +96,7 @@ internal suspend fun runTerrariumAudio(
                 if (active == usingPointSources) return
                 usingPointSources = active
                 withContext(Dispatchers.Main.immediate) {
-                    music.usePointSources(active)
+                    usePointSources(active)
                     status(if (active) SpeakerStatus.PLAYING else SpeakerStatus.READY)
                     if (active) Log.d("TerrariumAudio", "Point-source playback active")
                 }
@@ -86,25 +104,26 @@ internal suspend fun runTerrariumAudio(
             fun dropTracks() {
                 tracks.values.forEach { it.release() }
                 tracks.clear()
+                trebleFilters.clear()
             }
             try {
                 while (true) {
                     currentCoroutineContext().ensureActive()
-                    val destinations = speakers.value.filter { it.route != SpeakerRoute.OFF }
+                    val requested = speakers.value.filter { it.route != SpeakerRoute.OFF }
                     val clock = withContext(Dispatchers.Main.immediate) {
-                        val state = music.state.value
-                        SpeakerClock(music.position, state.playing, state.seekRevision)
+                        clockSnapshot()
                     }
-                    val epoch = music.spectrum.decoderEpoch.value
+                    val epoch = decoderEpochFlow.value
                     if (epoch != decoderEpoch || clock.revision != revision) {
                         tracks.values.forEach { it.pause(); it.flush() }
                         filter = SpeakerCrossover(if (rate > 0) rate else 48000)
+                        trebleFilters.clear()
                         if (pending?.epoch != epoch || clock.revision != revision) pending = null
                         decoderEpoch = epoch
                         revision = clock.revision
                         setOutput(false)
                     }
-                    if (destinations.isEmpty()) {
+                    if (requested.isEmpty()) {
                         dropTracks()
                         pending = null
                         while (input.tryReceive().isSuccess) Unit
@@ -117,7 +136,11 @@ internal suspend fun runTerrariumAudio(
                         delay(12)
                         continue
                     }
-                    val block = pending ?: withTimeoutOrNull(15) { input.receive() } ?: continue
+                    val block = pending ?: withTimeoutOrNull(120) { input.receive() }
+                    if (block == null) {
+                        setOutput(false)
+                        continue
+                    }
                     pending = block
                     val end = block.positionMs + block.frames * 1000L / block.rate
                     if (block.epoch != epoch || end < clock.position - 60L) {
@@ -128,13 +151,30 @@ internal suspend fun runTerrariumAudio(
                         delay(6)
                         continue
                     }
+                    if (acceptedChannelCounts != null && block.channels !in acceptedChannelCounts) {
+                        dropTracks()
+                        setOutput(false)
+                        withContext(Dispatchers.Main.immediate) { status(SpeakerStatus.UNAVAILABLE) }
+                        pending = null
+                        continue
+                    }
                     if (block.rate != rate) {
                         dropTracks()
                         rate = block.rate
                         filter = SpeakerCrossover(rate)
                     }
+                    val destinations = requested.filter { routeForChannels(it.route, block.channels) }
+                    if (destinations.isEmpty()) {
+                        dropTracks()
+                        setOutput(false)
+                        pending = null
+                        continue
+                    }
                     val entities = destinations.map { it.entity }.toSet()
-                    for (entity in tracks.keys - entities) tracks.remove(entity)?.release()
+                    for (entity in tracks.keys - entities) {
+                        tracks.remove(entity)?.release()
+                        trebleFilters.remove(entity)
+                    }
                     for (entity in entities) {
                         if (entity !in tracks) {
                             withContext(Dispatchers.Main.immediate) {
@@ -142,10 +182,17 @@ internal suspend fun runTerrariumAudio(
                             }
                         }
                     }
+                    destinations.forEach { tracks.getValue(it.entity).setVolume(it.gain.coerceIn(0f, 1f)) }
                     val skip = ((clock.position - block.positionMs - 12).coerceAtLeast(0L) * rate / 1000L)
                         .coerceAtMost(block.frames.toLong()).toInt()
                     if (skip < block.frames) {
                         val output = filter.split(block, destinations.map { it.route }, skip)
+                        for ((index, destination) in destinations.withIndex()) {
+                            destination.trebleGain?.let { gain ->
+                                trebleFilters.getOrPut(destination.entity) { SpeakerTreble(rate) }
+                                    .apply(output[index], gain.coerceIn(0f, 1f))
+                            }
+                        }
                         tracks.values.forEach { if (it.playState != AudioTrack.PLAYSTATE_PLAYING) it.play() }
                         val written = IntArray(output.size)
                         val endWrite = android.os.SystemClock.uptimeMillis() + 80
@@ -163,7 +210,7 @@ internal suspend fun runTerrariumAudio(
                             if (complete) break
                             check(android.os.SystemClock.uptimeMillis() < endWrite) { "Point sources stopped accepting audio" }
                             delay(3)
-                        } while (music.spectrum.decoderEpoch.value == epoch)
+                        } while (decoderEpochFlow.value == epoch)
                         if (written.all { it > 0 }) setOutput(true)
                     }
                     pending = null
@@ -178,10 +225,30 @@ internal suspend fun runTerrariumAudio(
         Log.w("TerrariumAudio", "Using the normal output after spatial audio failed", error)
         status(SpeakerStatus.UNAVAILABLE)
     } finally {
-        if (music.spectrum.spatialInput.value === input) {
-            music.spectrum.spatialInput.value = null
-            music.usePointSources(false)
+        if (pcmInput.value === input) {
+            pcmInput.value = null
+            usePointSources(false)
         }
         input.cancel()
+    }
+}
+
+suspend fun playSpeakerTest(session: Session, entity: Entity, bass: Boolean) {
+    val rate = 48000
+    val track = pointTrack(session, entity, rate)
+    try {
+        withContext(Dispatchers.IO) {
+            val frames = rate / 4
+            val frequency = if (bass) 100.0 else 570.0
+            val samples = ShortArray(frames) { index ->
+                val envelope = minOf(1f, index / 960f, (frames - index) / 2400f)
+                (3500.0 * envelope * sin(2.0 * PI * frequency * index / rate)).toInt().toShort()
+            }
+            track.play()
+            check(track.write(samples, 0, samples.size, AudioTrack.WRITE_BLOCKING) == samples.size)
+            delay(130)
+        }
+    } finally {
+        track.release()
     }
 }

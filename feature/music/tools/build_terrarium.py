@@ -157,3 +157,94 @@ save('plasma_arcs', [
     ((.58,.21,1,1), [tri for i in range(6) for tri in strand(i*TAU/6,.58*math.sin(i*2.7))]),
     ((.19,.68,1,1), [tri for i in range(5) for tri in strand(i*TAU/5+.39,.72*math.cos(i*1.9))]),
 ])
+
+
+def box(width, height, depth, x=0, y=0, z=0):
+    x0, x1 = x - width / 2, x + width / 2
+    y0, y1 = y - height / 2, y + height / 2
+    z0, z1 = z - depth / 2, z + depth / 2
+    corners = [(x0,y0,z0), (x1,y0,z0), (x1,y1,z0), (x0,y1,z0),
+               (x0,y0,z1), (x1,y0,z1), (x1,y1,z1), (x0,y1,z1)]
+    faces = [(0,2,1),(0,3,2),(4,5,6),(4,6,7),(0,4,7),(0,7,3),
+             (1,2,6),(1,6,5),(0,1,5),(0,5,4),(3,7,6),(3,6,2)]
+    return [tuple(corners[i] for i in face) for face in faces]
+
+
+save('speaker_case', [((.10,.075,.055,1), box(.25,.38,.24)),
+                      ((.035,.038,.04,1), box(.22,.35,.006,z=.123))])
+save('speaker_woofer', [((.08,.09,.10,1), ellipsoid(.085,.085,.014,y=-.065,z=.13)),
+                        ((.26,.28,.30,1), ellipsoid(.032,.032,.008,y=-.065,z=.144))])
+save('speaker_tweeter', [((.15,.15,.16,1), ellipsoid(.033,.033,.01,y=.105,z=.13))])
+
+
+def galaxy_particles(spiral):
+    import random
+    rng = random.Random(731 if spiral else 417)
+    clouds = [[], [], []]
+    for index in range(145):
+        radius = .125 * math.sqrt(rng.random())
+        angle = index % 3 * TAU / 3 + radius * 33 + rng.gauss(0, .23) if spiral else rng.uniform(0, TAU)
+        x, z = radius * math.cos(angle), radius * math.sin(angle)
+        y = z * .43 + rng.gauss(0, .014) if spiral else rng.uniform(-.083, .083)
+        size = rng.uniform(.0014, .004)
+        clouds[index % 3] += gem(4, size, y - size, 2 * size, x, z)
+    return list(zip([(.75,.89,1,1), (.54,.38,1,1), (.99,.53,.34,1)], clouds))
+
+
+save('galaxy_shell', [((.29,.49,.70,.085), box(.32,.32,.32)),
+                      ((.08,.12,.17,1), box(.33,.024,.33,y=-.164))])
+save('nebula_shell', [((.43,.52,.87,.09), ellipsoid(.169,.169,.169, segments=24,slices=12)),
+                      ((.075,.085,.14,1), collar(.113,-.179,-.155))])
+save('galaxy_stars', galaxy_particles(True))
+save('nebula_stars', galaxy_particles(False))
+save('glass_core', [((1,.66,.40,1), ellipsoid(.019,.016,.019))])
+save('sub_case', [((.08,.065,.059,1), box(.34,.34,.34)),
+                  ((.055,.060,.069,1), box(.32,.32,.008,z=.173))])
+save('sub_woofer', [((.08,.09,.10,1), ellipsoid(.129,.129,.018,z=.178))])
+save('sub_cap', [((.22,.25,.28,1), ellipsoid(.055,.055,.011,z=.196))])
+
+outline = []
+for side in (-1, 1):
+    for opposite in (-1, 1):
+        outline += box(.37,.002,.002,y=side*.205,z=opposite*.185)
+        outline += box(.002,.41,.002,x=side*.185,z=opposite*.185)
+        outline += box(.002,.002,.37,x=side*.185,y=opposite*.205)
+save('selection_outline', [((.34,.83,1,1), outline)])
+
+
+# Nearby campsite geometry. The panorama continues to supply the distant sky.
+tent_left = (-.86, -1.16, -3.1)
+tent_right = (.86, -1.16, -3.1)
+tent_peak = (0, .02, -3.1)
+tent_back_left = (-.82, -1.16, -4.85)
+tent_back_right = (.82, -1.16, -4.85)
+tent_back_peak = (0, -.12, -4.85)
+tent_flanks = [
+    (tent_left, tent_back_left, tent_back_peak), (tent_left, tent_back_peak, tent_peak),
+    (tent_right, tent_peak, tent_back_peak), (tent_right, tent_back_peak, tent_back_right),
+    (tent_back_left, tent_back_right, tent_back_peak),
+]
+tent_entry = (-.40, -1.16, -3.09), (.40, -1.16, -3.09), (0, -.48, -3.09)
+tent_front = [(tent_left, tent_right, tent_peak)]
+pine_canopies = []
+pine_trunks = []
+for i in range(17):
+    azimuth = (i - 8) * .22
+    radius = 6.5 + (i % 4) * .72
+    x, z = radius * math.sin(azimuth), -radius * math.cos(azimuth)
+    height = 1.75 + (i % 5) * .29
+    pine_trunks += box(.096, .75, .096, x=x, y=-.83, z=z)
+    for tier in range(3):
+        y = -.80 + tier * height * .23
+        foliage = ring(9, height * (.30 - .055 * tier), y, x, z, phase=i * .36)
+        tip = (x, y + height * .54, z)
+        pine_canopies += [(foliage[j - 1], tip, foliage[j]) for j in range(len(foliage))]
+
+save('campsite', [
+    ((.044,.064,.066,1), box(24,.02,24,y=-1.18)),
+    ((.081,.108,.106,1), pine_canopies), ((.110,.090,.087,1), pine_trunks),
+    ((.27,.111,.059,1), tent_flanks), ((.38,.20,.10,1), tent_front),
+    ((.048,.036,.040,1), [tent_entry]),
+    ((.14,.10,.075,1), box(.32,.18,.30,x=1.05,y=-1.08,z=-2.8)),
+    ((1,.57,.21,1), box(.11,.17,.11,x=1.05,y=-.91,z=-2.8)),
+])

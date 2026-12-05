@@ -33,8 +33,18 @@ import kotlinx.coroutines.withContext
 class LocalPlayback @Inject constructor(
     @param:ApplicationContext private val app: Context,
     private val player: Player,
+    val decodedAudio: DecodedAudio,
     private val library: VideoLibrary,
 ) : ViewModel() {
+    val audioPosition get() = player.currentPosition.coerceAtLeast(0L)
+    var audioRevision by mutableStateOf(0)
+        private set
+
+    fun useSpatialOutput(active: Boolean) {
+        val volume = if (active) 0f else 1f
+        if (player.volume != volume) player.volume = volume
+    }
+
     fun play() = player.play()
     fun pause() = player.pause()
 
@@ -188,6 +198,7 @@ class LocalPlayback @Inject constructor(
             }
 
             override fun onEvents(player: Player, events: Player.Events) {
+                if (events.contains(Player.EVENT_POSITION_DISCONTINUITY)) audioRevision++
                 playing = player.isPlaying
                 wantsToPlay = player.playWhenReady
                 buffering = player.playbackState == Player.STATE_BUFFERING

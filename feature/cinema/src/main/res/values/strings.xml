@@ -40,4 +40,17 @@
     <string name="hand_pinch">Hand pinch</string>
     <string name="hand_detected">Hand detection</string>
     <string name="hide_controls">Hide</string>
+    <string name="generated_depth">2D to 3D (experimental)</string>
+    <string name="generated_depth_stereo">This video already supplies both eye views.</string>
+    <string name="generated_depth_starting">Starting depth conversion…</string>
+    <string name="generated_depth_unavailable">Depth conversion is unavailable. Playing in 2D.</string>
+    <string name="generated_depth_strength">Depth strength</string>
+    <string name="generated_depth_percent">%1$d%%</string>
+    <string name="profile_modified">Preset modified</string>
+    <string name="depth_2d">2D</string>
+    <string name="depth_3d">3D</string>
+    <string name="depth_show_2d">Compare in 2D</string>
+    <string name="depth_show_3d">Return to 3D</string>
+    <string name="depth_smooth">Smooth depth</string>
+    <string name="depth_edge_aware">Edge-aware depth</string>
 </resources>

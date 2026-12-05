@@ -1,5 +1,7 @@
 package com.tomdroid.auramediaplayer.cinema
 
+import com.tomdroid.auramediaplayer.spatial.smoothingFraction
+
 /** Filter the span before resizing the scene, since the two pointers can arrive separately. */
 internal class SpreadZoom(private val span: Float, private val scale: Float, now: Long) {
     private val deadZone = (span * .045f).coerceIn(.008f, .024f)
@@ -16,7 +18,8 @@ internal class SpreadZoom(private val span: Float, private val scale: Float, now
         older = previous
         previous = distance
         val target = scaledScreen(scale, 1f + afterDeadZone(stable - span, deadZone) / span)
-        filtered += (target - filtered) * smoothingFraction(elapsed, 68f)
+        // A delayed XR callback should resume the zoom without trying to catch up in one frame.
+        filtered += (target - filtered) * smoothingFraction(elapsed.coerceAtMost(32L), 68f)
         return filtered
     }
 }

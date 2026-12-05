@@ -269,9 +269,9 @@ class EdgeHandleInstrumentedTest {
                             delay(15)
                             input(InputEvent.Source.HANDS, InputEvent.Pointer.LEFT, InputEvent.Action.MOVE,
                                 center + Vector3(-.42f, 0f, 0f), Vector3(-.23f, 0f, -.30f))
+                            if (frame == 0) assertEquals("The first pointer sample cannot jump the zoom", scaleBefore, screen.scale, .001f)
                             input(InputEvent.Source.HANDS, InputEvent.Pointer.RIGHT, InputEvent.Action.MOVE,
                                 center + Vector3(.42f, 0f, 0f), Vector3(.23f, 0f, -.30f))
-                            if (frame == 1) assertTrue("A sudden spread eases into zoom", screen.scale < scaleBefore * 1.16f)
                         }
                         assertTrue("Two native pointers resize from their separation", screen.scale > scaleBefore * 1.22f)
                         val zoomed = screen.scale
@@ -430,6 +430,24 @@ class EdgeHandleInstrumentedTest {
                         screen.updateView(Pose.Identity, centeredCinemaPose(Pose.Identity), time + 850L)
                         assertTrue("Late head tracking cannot take over a held surface grab", Pose.distance(provisional, screen.pose()) < .02f)
                         movieInput(InputEvent.Pointer.DEFAULT, InputEvent.Action.UP, provisional.translation)
+                        screen.updateView(lookingAway, centeredCinemaPose(lookingAway), time + 1200L)
+                        screen.beginCenter()
+                        screen.updateTrackedGestures(Vector3.Zero, Vector3(.1f, 0f, -.3f), null, .014f, null, time + 1216L)
+                        assertTrue("Center waits until the hand has opened", screen.awaitingCenter)
+                        screen.updateTrackedGestures(Vector3.Zero, Vector3(.1f, 0f, -.3f), null, .05f, null, time + 1232L)
+                        val targetHead = Pose(rotation = Quaternion.fromAxisAngle(Vector3.Up, -25f))
+                        screen.updateView(targetHead, centeredCinemaPose(targetHead), time + 1248L)
+                        screen.updateTrackedGestures(Vector3.Zero, Vector3(.1f, 0f, -.3f), null, .014f, null, time + 1264L)
+                        assertTrue("Pinching confirms centering", !screen.awaitingCenter)
+                        screen.updateView(targetHead, centeredCinemaPose(targetHead), time + 1280L)
+                        assertTrue("Center uses the head direction at confirmation",
+                            Pose.distance(centeredCinemaPose(targetHead), screen.pose()) < .02f)
+                        val pendingTarget = screen.movieInputNodes().first()
+                        val pendingInput = InputEvent(InputEvent.Source.GAZE_AND_GESTURE,
+                            InputEvent.Pointer.DEFAULT, time + 1296L, Vector3.Zero, screen.pose().translation,
+                            InputEvent.Action.HOVER_MOVE, emptyList())
+                        screen.dispose()
+                        screen.onVideoInput(pendingInput, pendingTarget, fromMovieTarget = true)
                     } finally {
                         adjustment.reset()
                         screen.dispose()

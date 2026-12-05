@@ -23,6 +23,28 @@ import kotlin.math.sin
 
 @RunWith(AndroidJUnit4::class)
 class AudioPipelineTest {
+    @Test fun musicShadersCompileOnTheDeviceGraphicsRuntime() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        SpacePainter(context)
+        TerrariumVolumePainter(context, globe = false)
+        TerrariumVolumePainter(context, globe = true)
+    }
+
+    @Test fun savedRoomLayoutRestoresObjectPosesAndSpeakerRoutes() {
+        val activityContext = InstrumentationRegistry.getInstrumentation().targetContext
+        val name = "layout-test-" + java.util.UUID.randomUUID()
+        val context = object : ContextWrapper(activityContext) {
+            override fun getSharedPreferences(ignored: String, mode: Int) = activityContext.getSharedPreferences(name, mode)
+        }
+        try {
+            val pose = androidx.xr.runtime.math.Pose(androidx.xr.runtime.math.Vector3(.5f, .2f, -.3f))
+            val layout = ListeningLayout("Stereo", listOf(Garden(9, GardenStyle.SPEAKER,
+                com.tomdroid.auramediaplayer.spatialaudio.SpeakerRoute.RIGHT)), mapOf(9 to pose))
+            ListeningLayoutRepository(context).save(listOf(layout))
+            assertEquals(listOf(layout), ListeningLayoutRepository(context).load())
+        } finally { activityContext.deleteSharedPreferences(name) }
+    }
+
     @Test fun playlistsRestoreSelectedListAndOrderAcrossStoreInstances() {
         val activityContext = InstrumentationRegistry.getInstrumentation().targetContext
         val name = "playlist-test-" + java.util.UUID.randomUUID()

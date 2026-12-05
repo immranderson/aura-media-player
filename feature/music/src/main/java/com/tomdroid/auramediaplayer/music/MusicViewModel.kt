@@ -17,6 +17,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import javax.inject.Inject
 
+data class SharedMusicTrack(val uri: Uri, val title: String)
+
 internal data class MusicState(
     val playlists: List<Playlist>,
     val selectedId: String,
@@ -27,8 +29,10 @@ internal data class MusicState(
     val error: String? = null,
     val seekRevision: Int = 0,
     val importing: Boolean = false,
+    val sharedTrack: Song? = null,
 ) {
     val selected get() = playlists.first { it.id == selectedId }
+    val queue get() = sharedTrack?.let(::listOf) ?: selected.songs
 }
 
 internal sealed interface MusicIntent {
@@ -40,6 +44,7 @@ internal sealed interface MusicIntent {
     data class Remove(val index: Int) : MusicIntent
     data class AddSongs(val id: String, val uris: List<Uri>) : MusicIntent
     data class Play(val index: Int) : MusicIntent
+    data class PlayShared(val track: SharedMusicTrack) : MusicIntent
     data object Toggle : MusicIntent
     data object Previous : MusicIntent
     data object Next : MusicIntent
@@ -102,6 +107,7 @@ internal class MusicViewModel @Inject constructor(
             is MusicIntent.Remove -> remove(intent.index)
             is MusicIntent.AddSongs -> addSongs(intent.id, intent.uris)
             is MusicIntent.Play -> play(intent.index)
+            is MusicIntent.PlayShared -> playShared(intent.track)
             MusicIntent.Toggle -> toggle()
             MusicIntent.Previous -> previous()
             MusicIntent.Next -> next()
@@ -124,7 +130,8 @@ internal class MusicViewModel @Inject constructor(
                 )
             }
             override fun onPlayerError(exception: PlaybackException) {
-                error = "Couldn’t play this track. If the file moved, remove it and add it again."
+                error = if (mutableState.value.sharedTrack != null) "Can’t play this track from the Mac. Check Aura Share."
+                    else "Couldn’t play this track. If the file moved, remove it and add it again."
             }
         })
         if (repository.selectedPlaylist == null) save()
@@ -135,6 +142,7 @@ internal class MusicViewModel @Inject constructor(
         .setMediaMetadata(MediaMetadata.Builder().setTitle(name).build()).build()
 
     private fun loadSelected() {
+        mutableState.value = mutableState.value.copy(sharedTrack = null)
         player.pause()
         player.setMediaItems(selected.songs.map { it.item() })
         error = null
@@ -145,7 +153,7 @@ internal class MusicViewModel @Inject constructor(
         save()
     }
     private fun choose(id: String) {
-        if (id == selectedId || playlists.none { it.id == id }) return
+        if ((id == selectedId && mutableState.value.sharedTrack == null) || playlists.none { it.id == id }) return
         selectedId = id
         loadSelected()
         save()
@@ -170,12 +178,12 @@ internal class MusicViewModel @Inject constructor(
     private fun move(index: Int, offset: Int) {
         val changed = selected.move(index, index + offset)
         if (changed === selected) return
-        player.moveMediaItem(index, index + offset)
+        if (mutableState.value.sharedTrack == null) player.moveMediaItem(index, index + offset)
         replace(changed)
     }
     private fun remove(index: Int) {
         val song = selected.songs.getOrNull(index) ?: return
-        player.removeMediaItem(index)
+        if (mutableState.value.sharedTrack == null) player.removeMediaItem(index)
         replace(selected.copy(songs = selected.songs.filterNot { it.id == song.id }))
         releaseUnused(listOf(song.uri))
     }
@@ -193,7 +201,7 @@ internal class MusicViewModel @Inject constructor(
                 val songs = repository.importSongs(uris)
                 val target = playlists.firstOrNull { it.id == id }
                 if (target != null) {
-                    if (selectedId == id) player.addMediaItems(songs.map { it.item() })
+                    if (selectedId == id && mutableState.value.sharedTrack == null) player.addMediaItems(songs.map { it.item() })
                     replace(target.copy(songs = target.songs + songs))
                 }
                 error = if (songs.size < uris.distinct().size) "Some files could not be saved. Choose them from local storage." else null
@@ -205,15 +213,24 @@ internal class MusicViewModel @Inject constructor(
             }
         }
     }
+    private fun playShared(track: SharedMusicTrack) {
+        val song = Song(track.uri.toString(), track.uri.toString(), track.title)
+        mutableState.value = mutableState.value.copy(sharedTrack = song, error = null)
+        player.setMediaItem(song.item())
+        player.prepare()
+        player.play()
+    }
+
     private fun play(index: Int) {
         if (index !in selected.songs.indices) return
+        if (mutableState.value.sharedTrack != null) loadSelected()
         error = null
         player.seekTo(index, 0)
         player.prepare()
         player.play()
     }
     private fun toggle() {
-        if (selected.songs.isEmpty()) return
+        if (mutableState.value.queue.isEmpty()) return
         if (wantsPlayback) player.pause() else {
             if (player.playbackState == Player.STATE_ENDED) player.seekTo(0, 0)
             error = null

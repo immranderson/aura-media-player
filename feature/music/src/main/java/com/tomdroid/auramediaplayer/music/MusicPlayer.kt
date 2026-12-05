@@ -38,7 +38,13 @@ import kotlin.math.abs
 import java.util.Locale
 
 @Composable
-fun MusicPlayer(session: Session?, onVideo: () -> Unit) {
+fun MusicPlayer(
+    session: Session?,
+    onVideo: () -> Unit,
+    onMacMedia: (() -> Unit)? = null,
+    sharedTrack: SharedMusicTrack? = null,
+    onSharedTrackOpened: () -> Unit = {},
+) {
     val music: MusicViewModel = viewModel()
     val state by music.state.collectAsStateWithLifecycle()
     var library by rememberSaveable { mutableStateOf(state.selected.songs.isEmpty()) }
@@ -112,6 +118,13 @@ fun MusicPlayer(session: Session?, onVideo: () -> Unit) {
         hideControls = true
         menuRecalled = false
         if (!capabilities.isContent3dEnabled) session.scene.requestFullSpace()
+    }
+    LaunchedEffect(sharedTrack) {
+        if (sharedTrack != null) {
+            library = false
+            music.accept(MusicIntent.PlayShared(sharedTrack))
+            onSharedTrackOpened()
+        }
     }
     var opened by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(session) {
@@ -197,6 +210,7 @@ fun MusicPlayer(session: Session?, onVideo: () -> Unit) {
             Column(Modifier.safeDrawingPadding().fillMaxSize().padding(horizontal = 20.dp, vertical = 8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Music", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                    onMacMedia?.let { TextButton(onClick = it) { Text("Mac media") } }
                     TextButton(onClick = { if (surround) leaveSpace(); onVideo() }) { Text("Video player") }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -228,7 +242,7 @@ fun MusicPlayer(session: Session?, onVideo: () -> Unit) {
                             TextButton(onClick = { zoom = 1f }) { Text("Reset zoom") }
                         }
                     }
-                    if (state.selected.songs.isEmpty()) {
+                    if (state.queue.isEmpty()) {
                         TextButton(onClick = addSongs, enabled = !state.importing) { Text("Add music") }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -251,7 +265,7 @@ fun MusicPlayer(session: Session?, onVideo: () -> Unit) {
                         onPreset = ::speakerPreset, modifier = Modifier.weight(1f, fill = false))
                 }
                 state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                if (state.selected.songs.isNotEmpty()) Transport(music) { if (!state.wantsPlayback) enterSpace(); music.accept(MusicIntent.Toggle) }
+                if (state.queue.isNotEmpty()) Transport(music) { if (!state.wantsPlayback) enterSpace(); music.accept(MusicIntent.Toggle) }
             }
         }
     }
@@ -265,7 +279,7 @@ fun MusicPlayer(session: Session?, onVideo: () -> Unit) {
 @Composable
 private fun Transport(music: MusicViewModel, onToggle: () -> Unit) {
     val state by music.state.collectAsStateWithLifecycle()
-    val songs = state.selected.songs
+    val songs = state.queue
     val index = songs.indexOfFirst { it.id == state.currentId }.coerceAtLeast(0)
     var elapsed by remember(state.currentId) { mutableLongStateOf(music.position) }
     var scrubbing by remember(state.currentId) { mutableStateOf<Float?>(null) }

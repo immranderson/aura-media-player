@@ -24,6 +24,7 @@ dependencies {
     implementation(libs.androidx.compose.runtime)
     api(libs.androidx.lifecycle.viewmodel.ktx)
     api(libs.androidx.media3.common)
+    api(libs.androidx.media3.datasource)
     implementation(libs.androidx.media3.exoplayer)
     runtimeOnly(libs.media3.ffmpeg)
     testImplementation(libs.junit)

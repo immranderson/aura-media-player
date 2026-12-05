@@ -7,6 +7,7 @@ Read the feature guide in the module you change. Module names and dependency ver
 - `:ui:player` contains window playback and the controls shared with cinema.
 - `:feature:cinema` owns the movie surface, spatial controls and hand interaction.
 - `:feature:music` owns playlists, decoded-audio analysis and listening scenes.
+- `:feature:mac-media` owns LAN pairing and remote folder browsing. `tools/mac-share` contains the foreground Mac helper.
 
 Use the Gradle wrapper. Build and run JVM tests with `./gradlew :app:assembleDebug testDebugUnitTest`. For changes to XR or the decoder, check `adb devices -l` and use the attached Aura puck. The feature suites run with `./gradlew :feature:cinema:connectedDebugAndroidTest :feature:music:connectedDebugAndroidTest`. Preserve installed app data when updating with `adb -d install -r app/build/outputs/apk/debug/app-debug.apk`.
 
@@ -23,6 +24,7 @@ Use this list when changing playback, XR rendering, menus, or input. Preserve ea
 | Area | Behavior to preserve |
 | --- | --- |
 | Local video | Open MP4, MKV, AVI, and other local containers through the document picker. Codec support depends on the file and device. Recents opens previously added files after app restart using persisted document access. |
+| Mac media | Discover the Mac on the local network and pair with its six-digit code. Keep QR and pairing links as alternatives. Browse the shared folder and stream through the existing players. Preserve seeking and keep authorization separate from media IDs. |
 | Playback | Keep the same video transport when switching between Home Space and Full Space. Preserve play, pause, replay, scrub, audio track selection, subtitle track selection and Off, and visible captions. |
 | Stereo and preferences | Support Auto detection, Mono, Half SBS, and Full SBS. Restore a file's stereo choice, audio and subtitle choices, screen size, and both curvatures when reopening it. Preserve user preferences for Follow, overlay trigger, and open-palm shortcut timing. |
 | Cinema display | Launch level and in view. Keep the movie's proportions while resizing and curving. Support signed horizontal curvature up to a full wrap and signed vertical curvature for a dome. Offer explicit size and curve controls with reset. Preserve large sizes beyond system window sizing limits. |

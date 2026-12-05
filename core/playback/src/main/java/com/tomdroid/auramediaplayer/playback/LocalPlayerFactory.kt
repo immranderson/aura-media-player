@@ -9,6 +9,7 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
@@ -22,7 +23,10 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 
 @OptIn(UnstableApi::class)
-class LocalPlayerFactory @Inject constructor(@param:ApplicationContext private val context: Context) {
+class LocalPlayerFactory @Inject constructor(
+    @param:ApplicationContext private val context: Context,
+    private val resolvers: Set<@JvmSuppressWildcards PlaybackSourceResolver> = emptySet(),
+) {
     internal fun video(): Player = create(DefaultRenderersFactory(context), C.AUDIO_CONTENT_TYPE_MOVIE)
 
     fun music(processor: AudioProcessor, onBufferStart: (Long) -> Unit): Player {
@@ -58,7 +62,8 @@ class LocalPlayerFactory @Inject constructor(@param:ApplicationContext private v
 
     private fun create(renderers: DefaultRenderersFactory, contentType: Int): Player {
         renderers.setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
-        val source = ProgressiveMediaSource.Factory(DefaultDataSource.Factory(context))
+        val local = DefaultDataSource.Factory(context)
+        val source = ProgressiveMediaSource.Factory(DataSource.Factory { PlaybackSources(resolvers, local) })
         return ExoPlayer.Builder(context, renderers).setMediaSourceFactory(source).build().apply {
             setAudioAttributes(
                 AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(contentType).build(),

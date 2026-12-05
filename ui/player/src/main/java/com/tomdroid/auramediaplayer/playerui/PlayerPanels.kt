@@ -67,6 +67,7 @@ fun WindowPlayer(
     onOpen: () -> Unit,
     onFullSpace: (() -> Unit)?,
     onMusic: () -> Unit,
+    onMacMedia: (() -> Unit)? = null,
 ) {
     var showRecents by remember { mutableStateOf(false) }
     if (showRecents) androidx.compose.ui.window.Dialog(onDismissRequest = { showRecents = false }) {
@@ -99,6 +100,7 @@ fun WindowPlayer(
                 showOpen = playback.title != null,
                 actions = {
                     TextButton(onClick = { showRecents = true }) { Text("Recents") }
+                    onMacMedia?.let { TextButton(onClick = it) { Text("Mac media") } }
                     TextButton(onClick = onMusic) { Text(stringResource(R.string.music)) }
                 },
             )

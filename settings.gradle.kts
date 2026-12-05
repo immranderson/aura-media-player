@@ -24,3 +24,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "Aura Media Player"
 include(":app", ":core:playback", ":ui:player", ":feature:cinema", ":feature:music")
+include(":feature:mac-media")

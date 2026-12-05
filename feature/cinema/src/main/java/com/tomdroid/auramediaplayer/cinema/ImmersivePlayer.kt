@@ -70,6 +70,7 @@ fun ImmersivePlayer(
     settings: CinemaPreferences,
     onOpen: () -> Unit,
     onMusic: () -> Unit,
+    onMacMedia: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -346,7 +347,7 @@ fun ImmersivePlayer(
         }
     }
     if (currentScreen == null || controlPanelReady == false) {
-        if (creationFinished) WindowPlayer(playback, onOpen, onFullSpace = null, onMusic = onMusic)
+        if (creationFinished) WindowPlayer(playback, onOpen, onFullSpace = null, onMusic = onMusic, onMacMedia = onMacMedia)
     } else {
         if (controlPanelReady == true) {
             DisposableEffect(session, currentScreen) {
@@ -455,6 +456,7 @@ fun ImmersivePlayer(
                                         Text(stringResource(R.string.switch_to_home_space))
                                     }
                                 } else {
+                                    onMacMedia?.let { TextButton(onClick = it) { Text("Mac media") } }
                                     StereoOptions(playback)
                                     ScreenOptions(currentScreen)
                                     Hint(R.string.curve_gesture_hint)

@@ -13,6 +13,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.Lifecycle
@@ -23,6 +24,8 @@ import androidx.xr.scenecore.scene
 import com.tomdroid.auramediaplayer.cinema.CinemaPreferences
 import com.tomdroid.auramediaplayer.cinema.ImmersivePlayer
 import com.tomdroid.auramediaplayer.music.MusicPlayer
+import com.tomdroid.auramediaplayer.music.SharedMusicTrack
+import com.tomdroid.auramediaplayer.macmedia.MacMediaBrowser
 import com.tomdroid.auramediaplayer.playback.LocalPlayback
 import com.tomdroid.auramediaplayer.playerui.WindowPlayer
 import com.tomdroid.auramediaplayer.ui.theme.AuraMediaPlayerTheme
@@ -50,6 +53,16 @@ class MainActivity : ComponentActivity() {
         val session = LocalSession.current
         val spatial = LocalSpatialCapabilities.current.isSpatialUiEnabled
         var showMusic by rememberSaveable { mutableStateOf(false) }
+        var showMac by rememberSaveable { mutableStateOf(false) }
+        var returnToFullSpace by rememberSaveable { mutableStateOf(false) }
+        var pendingTrack by remember { mutableStateOf<SharedMusicTrack?>(null) }
+        val openMac = {
+            playback.pause()
+            returnToFullSpace = spatial
+            showMac = true
+            if (spatial) session?.scene?.requestHomeSpace()
+            Unit
+        }
         val openMusic = {
             playback.pause()
             showMusic = true
@@ -87,15 +100,32 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        if (showMusic) {
-            MusicPlayer(session, onVideo = { showMusic = false })
+        if (showMac) {
+            fun closeMac() {
+                showMac = false
+                if (returnToFullSpace) session?.scene?.requestFullSpace()
+            }
+            MacMediaBrowser(
+                onOpen = { item ->
+                    playback.pause()
+                    showMusic = item.audio
+                    if (item.audio) pendingTrack = SharedMusicTrack(item.uri, item.title)
+                    else playback.openShared(item.uri, item.title)
+                    closeMac()
+                },
+                onClose = ::closeMac,
+            )
+        } else if (showMusic) {
+            MusicPlayer(session, onVideo = { showMusic = false }, onMacMedia = openMac,
+                sharedTrack = pendingTrack, onSharedTrackOpened = { pendingTrack = null })
         } else if (session != null && spatial) {
-            ImmersivePlayer(session, playback, cinemaPreferences, openVideo, openMusic)
+            ImmersivePlayer(session, playback, cinemaPreferences, openVideo, openMusic, onMacMedia = openMac)
         } else {
             WindowPlayer(
                 playback = playback,
                 onOpen = openVideo,
                 onMusic = openMusic,
+                onMacMedia = openMac,
                 onFullSpace = session?.takeIf { playback.title != null }?.let { { it.scene.requestFullSpace() } },
             )
         }

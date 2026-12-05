@@ -47,6 +47,7 @@ dependencies {
     implementation(project(":ui:player"))
     implementation(project(":feature:cinema"))
     implementation(project(":feature:music"))
+    implementation(project(":feature:mac-media"))
 
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)

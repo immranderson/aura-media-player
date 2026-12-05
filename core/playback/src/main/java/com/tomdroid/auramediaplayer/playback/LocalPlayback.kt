@@ -161,7 +161,10 @@ class LocalPlayback @Inject constructor(
                 error = when (exception.errorCode) {
                     PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND,
                     PlaybackException.ERROR_CODE_IO_NO_PERMISSION -> app.getString(R.string.error_open_video)
-                    else -> app.getString(R.string.error_playback)
+                    else -> if (documentUri?.startsWith("aura-mac:") == true &&
+                        exception.errorCode in PlaybackException.ERROR_CODE_IO_UNSPECIFIED..PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE) {
+                        app.getString(R.string.error_mac_stream)
+                    } else app.getString(R.string.error_playback)
                 }
             }
 
@@ -195,7 +198,11 @@ class LocalPlayback @Inject constructor(
         })
     }
 
-    fun open(uri: Uri) {
+    fun open(uri: Uri) = openVideo(uri, sharedTitle = null)
+
+    fun openShared(uri: Uri, title: String) = openVideo(uri, sharedTitle = title)
+
+    private fun openVideo(uri: Uri, sharedTitle: String?) {
         openSequence++
         tracks = Tracks.EMPTY
         cues = emptyList()
@@ -208,16 +215,18 @@ class LocalPlayback @Inject constructor(
         taggedSbs = false
         pixelAspect = 1f
         titleLookup?.cancel()
-        title = app.getString(R.string.untitled_video)
-        library.remember(uri, uri.lastPathSegment?.substringAfterLast('/') ?: title.orEmpty())
-        titleLookup = viewModelScope.launch {
-            title = withContext(Dispatchers.IO) {
-                runCatching {
-                    app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-                        ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
-                }.getOrNull()?.takeIf { it.isNotBlank() } ?: app.getString(R.string.untitled_video)
+        title = sharedTitle ?: app.getString(R.string.untitled_video)
+        if (sharedTitle == null) {
+            library.remember(uri, uri.lastPathSegment?.substringAfterLast('/') ?: title.orEmpty())
+            titleLookup = viewModelScope.launch {
+                title = withContext(Dispatchers.IO) {
+                    runCatching {
+                        app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                            ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+                    }.getOrNull()?.takeIf { it.isNotBlank() } ?: app.getString(R.string.untitled_video)
+                }
+                if (documentUri == key) library.remember(uri, title ?: app.getString(R.string.untitled_video))
             }
-            if (documentUri == key) library.remember(uri, title ?: app.getString(R.string.untitled_video))
         }
         error = null
         audioUnavailable = false

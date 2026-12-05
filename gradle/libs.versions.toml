@@ -20,8 +20,11 @@ runtime = "1.0.0-beta01"
 scenecore = "1.0.0-beta01"
 media3 = "1.9.0"
 media3Ffmpeg = "1.9.0+1"
+playServicesCodeScanner = "16.1.0"
 
 [libraries]
+google-play-services-code-scanner = { module = "com.google.android.gms:play-services-code-scanner", version.ref = "playServicesCodeScanner" }
+androidx-media3-datasource = { module = "androidx.media3:media3-datasource", version.ref = "media3" }
 androidx-lifecycle-viewmodel-ktx = { module = "androidx.lifecycle:lifecycle-viewmodel-ktx", version.ref = "lifecycleRuntimeKtx" }
 androidx-media3-common = { module = "androidx.media3:media3-common", version.ref = "media3" }
 hilt-android = { module = "com.google.dagger:hilt-android", version.ref = "hilt" }

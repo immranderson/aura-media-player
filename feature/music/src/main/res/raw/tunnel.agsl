@@ -1,0 +1,98 @@
+uniform float2 size;
+uniform float time;
+uniform float zoom;
+uniform float surround;
+uniform float prism;
+uniform shader waveform;
+uniform float waveOrigin;
+uniform float waveSamplesPerMeter;
+
+const float TAU = 6.2831853;
+
+float filament(float distanceToWire, float width) {
+    float d = distanceToWire / width;
+    return 1.0 / (1.0 + d*d);
+}
+
+float hash(float2 p) {
+    float3 q = fract(float3(p.xyx) * float3(.1031, .1030, .0973));
+    q += dot(q, q.yzx + 33.33);
+    return fract((q.x + q.y) * q.z);
+}
+
+half3 helix(float angle, float depth) {
+    float twist = angle * 5.0 - depth * .17 - .12 * sin(depth * .49);
+    float cord = abs(fract(twist) - .5);
+    float gold = abs(fract(twist + .24) - .5);
+    float band = abs(fract(depth * .37) - .5);
+    return half3(.011,.016,.043)
+         + half3(.10,.09,.26) * half(filament(cord,.112))
+         + half3(.065,.28,.40) * half(filament(cord,.024))
+         + half3(.31,.15,.049) * half(filament(gold,.022))
+         + half3(.14,.093,.26) * half(filament(band,.034));
+}
+
+half3 tiles(float angle, float depth) {
+    float2 tile = float2(angle * 12.0, depth * .58);
+    tile.x += .13 * sin(tile.y * .70);
+    float2 cell = fract(tile);
+    float2 edge = min(cell,1.0-cell);
+    float border = min(edge.x,edge.y);
+    float diagonal = abs(cell.x + cell.y - 1.0);
+    half seed = half(hash(float2(mod(floor(tile.x),12.0),floor(tile.y))));
+    half3 stone = mix(half3(.027,.23,.23), half3(.32,.064,.15), seed);
+    half3 edgeLight = mix(half3(.075,.53,.47), half3(.55,.30,.13), seed);
+    float light = .60 + .18 * cos(depth * .60);
+    float wire = filament(border,.025);
+    float bevel = filament(diagonal,.028);
+    return stone * (.20 + .31 * seed + .16 * half(smoothstep(.95,1.05,cell.x + cell.y))) * half(.60 + light)
+         + edgeLight * half((wire + .69 * bevel) * (.42 + light));
+}
+
+// The waveform is ink on the cylinder. Signed PCM peaks form the two edges, and its energy colors the fill.
+half3 surfaceWave(float angle, float distance, float fog) {
+    if (distance < -6.7 || distance > 22.3) return half3(0.0);
+    half3 signal = waveform.eval(float2(waveOrigin + distance * waveSamplesPerMeter,.5)).rgb;
+    float center = angle * 3.0 - distance * .029 - time * .095;
+    float local = fract(center + .5) - .5;
+    float side = smoothstep(-.055,.055,local);
+    float limit = mix(float(signal.g),float(signal.r),side);
+    float spread = .024 + .27 * limit;
+    float edge = abs(local) - spread;
+    float weight = smoothstep(.016,.26,float(signal.b));
+    float alive = weight * smoothstep(-6.7,-4.2,distance) * (1.0-smoothstep(17.1,22.3,distance))
+                * (1.0-smoothstep(.38,.49,abs(local)));
+    float outline = filament(edge,.014 + (1.0-fog)*.008);
+    float haze = filament(edge,.049) * .24;
+    float fill = 1.0-smoothstep(-.14,.0,edge);
+    float near = 1.0 / (1.0 + abs(distance)*.07);
+    half3 cool = mix(half3(.07,.66,.90), half3(.25,.78,1.0), half(near));
+    half3 warm = prism > .5 ? half3(.83,.48,.24) : half3(1.0,.51,.13);
+    half3 ink = mix(warm,cool,half(side));
+    return (ink * half(outline*.91 + haze + fill * .086)) * half(alive * (.58 + .42 * float(signal.b)));
+}
+
+half4 main(float2 pixel) {
+    float2 uv = pixel / size;
+    float3 ray;
+    if (surround > .5) {
+        float2 angles = (uv - .5) * float2(TAU,-.5 * TAU);
+        angles -= float2(.56,.27) * sin(angles * float2(1.0,2.0));
+        float c = cos(angles.y);
+        ray = float3(sin(angles.x) * c, sin(angles.y), cos(angles.x) * c);
+    } else {
+        float2 view = (pixel - size * .5) / size.y;
+        ray = normalize(float3(view.x,-view.y,.78));
+    }
+    float angle = atan(ray.y, ray.x + .000001) / TAU;
+    float travel = (2.4 / max(zoom,.45)) * inversesqrt(max(.00001,dot(ray.xy,ray.xy)));
+    float hit = ray.z * travel;
+    float depth = hit + time * (prism > .5 ? .94 : 1.28);
+    float fog = exp(-.042 * travel);
+    half3 wall = prism > .5 ? tiles(angle, depth) : helix(angle, depth);
+    half farWall = half(1.0-smoothstep(18.0,34.0,abs(hit)));
+    half3 dusk = half3(.015,.020,.042);
+    half3 color = mix(dusk, mix(dusk,wall,farWall) + surfaceWave(angle,hit,fog), half(fog));
+    half3 light = 1.0 - exp(-color * 1.45);
+    return half4(mix(light, sqrt(light), .27), 1.0);
+}

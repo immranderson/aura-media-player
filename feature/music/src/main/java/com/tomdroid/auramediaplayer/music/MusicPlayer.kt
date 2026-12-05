@@ -7,6 +7,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -15,7 +17,11 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -37,6 +43,7 @@ import androidx.xr.scenecore.scene
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlin.math.abs
+import kotlin.math.exp
 import java.util.Locale
 
 @Composable
@@ -103,6 +110,7 @@ fun MusicPlayer(
         picker.launch(arrayOf("audio/*"))
     }
     fun leaveSpace(homeSpace: Boolean = true) {
+        runCatching { session?.scene?.mainPanelEntity?.setEnabled(true) }
         surround = false
         hideControls = false
         controlPose = null
@@ -161,21 +169,41 @@ fun MusicPlayer(
     }
     if (inSpace) {
         LaunchedEffect(controlsRecall, device, hideControls) {
-            controlPose = null
             if (hideControls) return@LaunchedEffect
             val tracking = device ?: return@LaunchedEffect
             val head = tracking.state.first { it.trackingState == TrackingState.TRACKING }.devicePose
-            val forward = head.forward
-            val up = if (abs(forward dot Vector3.Up) > .995f) head.up else Vector3.Up
-            val target = Pose(head.translation + forward * 1.45f, Quaternion.fromLookTowards(-forward, up))
+            val target = musicPanelInFrontOf(head)
             controlPose = session.scene.perceptionSpace.transformPoseTo(target, session.scene.activitySpace)
         }
+        LaunchedEffect(device, hideControls, visual) {
+            if (!hideControls || visual == ListeningScene.GARDEN) return@LaunchedEffect
+            val tracking = device ?: return@LaunchedEffect
+            while (true) {
+                val head = tracking.state.value.takeIf { it.trackingState == TrackingState.TRACKING }?.devicePose
+                if (head != null) {
+                    val activity = session.scene.perceptionSpace.transformPoseTo(head, session.scene.activitySpace)
+                    val toward = controlPose?.let { (it.translation - activity.translation).toNormalized() }
+                    if (toward == null || (toward dot activity.forward) < .85f) {
+                        controlPose = musicPanelInFrontOf(activity)
+                    }
+                }
+                delay(180)
+            }
+        }
+    }
+    fun revealControls() {
+        if (!hideControls) return
+        val head = device?.state?.value?.takeIf { it.trackingState == TrackingState.TRACKING }?.devicePose
+        if (session != null && head != null) {
+            controlPose = session.scene.perceptionSpace.transformPoseTo(musicPanelInFrontOf(head), session.scene.activitySpace)
+        }
+        controlsRecall++
+        hideControls = false
     }
     fun handleBack() {
         when {
             inSpace && hideControls -> {
-                controlsRecall++
-                hideControls = false
+                revealControls()
                 Log.d("MusicSpace", "Back recalled the listening controls")
             }
             surround -> {
@@ -195,29 +223,40 @@ fun MusicPlayer(
                     session.scene.perceptionSpace.transformPoseTo(it, session.scene.activitySpace)
                 }
             }, spatialSound, capabilities.isSpatialAudioEnabled, speakerTest,
-                onAudioStatus = { speakerStatus = it }, ready = { ready = true }, onUnavailable = failure)
+                onAudioStatus = { speakerStatus = it }, onTap = { if (hideControls) revealControls() },
+                ready = { ready = true }, onUnavailable = failure)
         } else {
-            SurroundScene(session, music, visual, zoom, controlsOpen = !hideControls, onZoom = { zoom = it }, ready = { ready = true },
+            SurroundScene(session, music, visual, zoom, controlsOpen = !hideControls,
+                onZoom = { zoom = it }, ready = { ready = true },
                 viewerPose = {
                     device?.state?.value?.takeIf { it.trackingState == TrackingState.TRACKING }?.devicePose?.let {
                         session.scene.perceptionSpace.transformPoseTo(it, session.scene.activitySpace)
                     }
-                }, showControls = {
-                    controlsRecall++
-                    hideControls = false
-                }, onUnavailable = failure)
+                }, showControls = ::revealControls, onUnavailable = failure)
         }
     }
-    val floatingPose = controlPose.takeIf { inSpace && !hideControls }
+    val floatingPose = controlPose.takeIf { inSpace }
     val showFloating = floatingPose != null && floatingControlsReady
-    val hideMainPanel = inSpace && (showFloating || ready && hideControls)
+    val hidingControls = inSpace && hideControls
     val mainPanel = session?.scene?.mainPanelEntity
+    val mainPanelAlpha = remember(mainPanel) { mainPanel?.getAlpha() ?: 1f }
     DisposableEffect(mainPanel) {
         val previous = mainPanel?.isEnabled()
-        onDispose { if (previous != null) runCatching { mainPanel.setEnabled(previous) } }
+        onDispose {
+            if (previous != null) runCatching {
+                mainPanel.setAlpha(mainPanelAlpha)
+                mainPanel.setEnabled(previous)
+            }
+        }
     }
     SideEffect {
-        if (mainPanel != null && mainPanel.isEnabled() == hideMainPanel) mainPanel.setEnabled(!hideMainPanel)
+        if (mainPanel != null) {
+            // Leave the Activity window enabled for system Back while the panorama is the only visible layer.
+            val alpha = if (hidingControls) 0f else mainPanelAlpha
+            val enabled = !showFloating || hidingControls
+            if (mainPanel.getAlpha() != alpha) mainPanel.setAlpha(alpha)
+            if (mainPanel.isEnabled() != enabled) mainPanel.setEnabled(enabled)
+        }
     }
 
     val controls: @Composable () -> Unit = {
@@ -250,14 +289,18 @@ fun MusicPlayer(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (session != null) {
                             if (!surround) TextButton(onClick = { enterSpace() }) { Text("Enter listening space") }
-                            if (inSpace) TextButton(onClick = { hideControls = true }) { Text("Hide controls") }
+                            if (inSpace && ready && (visual != ListeningScene.GARDEN || gardens.isNotEmpty())) {
+                                TextButton(onClick = { if (hideControls) revealControls() else hideControls = true }) {
+                                    Text(if (hideControls) "Keep controls visible" else "Hide controls")
+                                }
+                            }
                             if (visual != ListeningScene.GARDEN && zoom != 1f) {
                                 TextButton(onClick = { zoom = 1f }) { Text("Reset zoom") }
                             }
                         }
                     }
-                    if (inSpace) Text(if (visual == ListeningScene.GARDEN) "Pinch and drag a terrarium to place it. Press Back for controls."
-                        else "Look around. Pinch and drag up or down to zoom. Tap or press Back for controls.", style = MaterialTheme.typography.bodySmall)
+                    if (inSpace) Text(if (visual == ListeningScene.GARDEN) "Pinch and drag a terrarium to place it. Tap a terrarium or press Back for controls."
+                        else "Pinch and drag up or down to zoom. Tap the scene or press Back for controls.", style = MaterialTheme.typography.bodySmall)
                     if (spaceError) Text("Surround rendering is unavailable. The visualizer is playing in the window.")
                 }
                 if (!library && visual == ListeningScene.GARDEN) {
@@ -276,12 +319,64 @@ fun MusicPlayer(
             }
         }
     }
-    if (session != null && floatingPose != null) {
-        MusicControlsPanel(session, floatingPose, ready = { floatingControlsReady = it },
-            onBack = ::handleBack, content = controls)
+    val panelContent: @Composable () -> Unit = {
+        if (inSpace && hideControls) {
+            HiddenListeningControls(zoom, onZoom = { if (visual != ListeningScene.GARDEN) zoom = it },
+                onReveal = ::revealControls)
+        } else {
+            controls()
+        }
     }
-    if (!showFloating) controls()
+    if (session != null && floatingPose != null) {
+        MusicControlsPanel(session, floatingPose, ready = { floatingControlsReady = it }, onBack = ::handleBack,
+            content = panelContent)
+    }
+    if (!showFloating || hidingControls) panelContent()
+}
 
+@Composable
+private fun HiddenListeningControls(zoom: Float, onZoom: (Float) -> Unit, onReveal: () -> Unit) {
+    val initialZoom by rememberUpdatedState(zoom)
+    val updateZoom by rememberUpdatedState(onZoom)
+    val reveal by rememberUpdatedState(onReveal)
+    Box(Modifier.fillMaxSize()
+        .semantics {
+            contentDescription = "Show listening controls"
+            onClick {
+                reveal()
+                true
+            }
+        }
+        .pointerInput(Unit) {
+            awaitEachGesture {
+                val down = awaitFirstDown()
+                val startZoom = initialZoom
+                var dragged = false
+                while (true) {
+                    val pointer = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                    if (pointer.isConsumed) break
+                    if (!pointer.pressed) {
+                        if (!dragged) reveal()
+                        break
+                    }
+                    val delta = pointer.position - down.position
+                    val slop = maxOf(viewConfiguration.touchSlop, size.height * .045f)
+                    if (delta.getDistance() > slop) dragged = true
+                    if (dragged) {
+                        val vertical = if (delta.y > 0) (delta.y - slop).coerceAtLeast(0f)
+                            else (delta.y + slop).coerceAtMost(0f)
+                        updateZoom((startZoom * exp(-2.2f * vertical / size.height.coerceAtLeast(1))).coerceIn(.45f, 3f))
+                        pointer.consume()
+                    }
+                }
+            }
+        })
+}
+
+private fun musicPanelInFrontOf(head: Pose): Pose {
+    val forward = head.forward
+    val up = if (abs(forward dot Vector3.Up) > .995f) head.up else Vector3.Up
+    return Pose(head.translation + forward * 1.45f, Quaternion.fromLookTowards(-forward, up))
 }
 
 @OptIn(ExperimentalLayoutApi::class)

@@ -11,6 +11,7 @@ import android.graphics.Paint
 import android.graphics.RuntimeShader
 import android.graphics.Shader
 import android.os.SystemClock
+import android.view.Surface
 import android.view.View
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -22,6 +23,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -41,13 +43,21 @@ import androidx.xr.scenecore.SurfaceEntity
 import androidx.xr.scenecore.Space
 import androidx.xr.scenecore.scene
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.launch
 
 internal class SpacePainter(private val context: Context) {
-    private val shader = RuntimeShader(context.resources.openRawResource(R.raw.resonance).bufferedReader().use { it.readText() })
+    private fun shader(resource: Int) = RuntimeShader(context.resources.openRawResource(resource).bufferedReader().use { it.readText() })
+    private val shader by lazy { shader(R.raw.panorama) }
+    private val rhythmPainter = RhythmPainter()
+    private val tunnelShader by lazy { shader(R.raw.tunnel) }
+    private val wavePixels = IntArray(AudioWave.SAMPLE_COUNT)
+    private val waveBitmap by lazy { Bitmap.createBitmap(wavePixels.size, 1, Bitmap.Config.ARGB_8888) }
+    private val resonance = ResonancePainter()
     private var campSkyReady = false
+    private var skyPrepared = false
 
     private fun prepareCampSky() {
         if (campSkyReady) return
@@ -60,28 +70,76 @@ internal class SpacePainter(private val context: Context) {
         campSkyReady = true
     }
 
-    init {
-        shader.setInputShader("campSky", LinearGradient(0f, 0f, 1f, 1f, Color.BLACK, Color.BLACK, Shader.TileMode.CLAMP))
-    }
 
     private val motion = VisualMotion()
     val settling get() = motion.hasEnergy
-    private val paint = Paint().apply { shader = this@SpacePainter.shader }
+    private val paint = Paint()
+    private val frontTimes = FloatArray(WAVE_FRONT_LIMIT)
+    private val frontStrengths = FloatArray(WAVE_FRONT_LIMIT)
+    private var previousTime = Long.MIN_VALUE
 
-    fun draw(canvas: Canvas, position: Long, frame: AudioFrame, surround: Boolean, scene: ListeningScene, zoom: Float = 1f, campGeometry: Boolean = false) {
+    fun draw(canvas: Canvas, visualTime: Long, frame: AudioFrame, surround: Boolean, scene: ListeningScene,
+             zoom: Float = 1f, campGeometry: Boolean = false, rhythm: RhythmFrame = RhythmFrame.Quiet) {
+        val now = SystemClock.uptimeMillis()
+        val elapsed = if (previousTime == Long.MIN_VALUE) 33L else (now - previousTime).coerceIn(0L, 100L)
+        previousTime = now
+        val signal = motion.sample(frame, now)
+        if (scene == ListeningScene.RESONANCE) {
+            resonance.draw(canvas, signal, surround, zoom, visualTime / 1000f, rhythm)
+            return
+        }
+        val time = visualTime / 1000f
+        val style = scene.rhythm
+        if (style != null) {
+            rhythmPainter.draw(canvas, style, rhythm, signal, time, elapsed.toFloat(), surround, zoom)
+            return
+        }
+        if (scene == ListeningScene.HELIX || scene == ListeningScene.PRISM || scene == ListeningScene.KALEIDOSCOPE) {
+            val tunnel = tunnelShader
+            tunnel.setFloatUniform("size", canvas.width.toFloat(), canvas.height.toFloat())
+            tunnel.setFloatUniform("time", time)
+            tunnel.setFloatUniform("zoom", zoom)
+            tunnel.setFloatUniform("surround", if (surround) 1f else 0f)
+            tunnel.setFloatUniform("prism", if (scene == ListeningScene.PRISM) 1f else 0f)
+            rhythm.wave.copyTexturePixels(wavePixels)
+            waveBitmap.setPixels(wavePixels, 0, wavePixels.size, 0, 0, wavePixels.size, 1)
+            tunnel.setInputBuffer("waveform", BitmapShader(waveBitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply {
+                setFilterMode(BitmapShader.FILTER_MODE_LINEAR)
+            })
+            tunnel.setFloatUniform("waveOrigin", rhythm.wave.textureOrigin())
+            tunnel.setFloatUniform("waveSamplesPerMeter", 1000f / (AudioWave.STEP_MS * 8.7f))
+            paint.shader = tunnel
+            canvas.drawRect(0f, 0f, canvas.width.toFloat(), canvas.height.toFloat(), paint)
+            return
+        }
+        val active = shader
+        if (!skyPrepared) {
+            active.setInputShader("campSky", LinearGradient(0f, 0f, 1f, 1f, Color.BLACK, Color.BLACK, Shader.TileMode.CLAMP))
+            skyPrepared = true
+        }
         if (scene == ListeningScene.CAMP) prepareCampSky()
-        shader.setFloatUniform("size", canvas.width.toFloat(), canvas.height.toFloat())
-        shader.setFloatUniform("zoom", zoom)
-        shader.setFloatUniform("sceneId", scene.shaderId)
-        shader.setFloatUniform("campGeometry", if (campGeometry) 1f else 0f)
-        shader.setFloatUniform("time", position / 1000f)
-        val signal = motion.sample(frame, android.os.SystemClock.uptimeMillis())
         val bands = signal.levels
-        val contour = signal.contour
-        shader.setFloatUniform("audio", bands.bass, bands.mid, bands.high, bands.onset)
-        shader.setFloatUniform("contour", contour.fundamental, contour.second, contour.third)
-        shader.setFloatUniform("surround", if (surround) 1f else 0f)
+        active.setFloatUniform("size", canvas.width.toFloat(), canvas.height.toFloat())
+        active.setFloatUniform("time", time)
+        active.setFloatUniform("surround", if (surround) 1f else 0f)
+        active.setFloatUniform("sceneId", scene.shaderId)
+        active.setFloatUniform("campGeometry", if (campGeometry) 1f else 0f)
+        active.setFloatUniform("audio", bands.bass, bands.mid, bands.high, signal.amplitude.height)
+        setFronts(active, rhythm)
+        paint.shader = active
         canvas.drawRect(0f, 0f, canvas.width.toFloat(), canvas.height.toFloat(), paint)
+    }
+
+    private fun setFronts(shader: RuntimeShader, rhythm: RhythmFrame) {
+        frontTimes.fill(0f)
+        frontStrengths.fill(0f)
+        for ((index, cue) in rhythm.fronts.withIndex()) {
+            val seconds = cue.offsetMs / 1000f
+            frontTimes[index] = seconds
+            frontStrengths[index] = cue.strength * .44f + rhythm.wave.height(seconds) * .56f
+        }
+        shader.setFloatUniform("frontTimes", frontTimes)
+        shader.setFloatUniform("frontStrengths", frontStrengths)
     }
 }
 
@@ -92,10 +150,15 @@ internal fun SpacePreview(music: MusicViewModel, scene: ListeningScene, modifier
     AndroidView(modifier = modifier, factory = { context ->
         object : View(context) {
             private val painter = SpacePainter(context)
+            private val clock = VisualClock()
             override fun onDraw(canvas: Canvas) {
                 val position = music.position
-                painter.draw(canvas, position, music.audioFrame(position), false, selected)
-                if ((music.state.value.playing || painter.settling) && isShown) postInvalidateDelayed(33)
+                val playing = music.state.value.playing
+                val scene = selected
+                val time = clock.advance(SystemClock.uptimeMillis(), playing)
+                val rhythm = music.rhythmAt(position, scene.rhythm ?: RhythmStyle.COMET)
+                painter.draw(canvas, time, music.audioFrame(position), false, scene, rhythm = rhythm)
+                if ((playing || painter.settling) && isShown) postInvalidateOnAnimation()
             }
         }
     }, update = { view ->
@@ -120,6 +183,7 @@ internal fun SurroundScene(
 ) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val displayRate = LocalView.current.display?.refreshRate?.coerceAtLeast(60f) ?: 60f
     val menuVisible by rememberUpdatedState(controlsOpen)
     val reveal by rememberUpdatedState(showControls)
     val failed by rememberUpdatedState(onUnavailable)
@@ -141,7 +205,7 @@ internal fun SurroundScene(
             runCatching { parent?.parent = null }
         }
     }
-    LaunchedEffect(session, lifecycle, music, root) {
+    LaunchedEffect(session, lifecycle, music, root, displayRate) {
         val parent = root ?: return@LaunchedEffect
         var node: SurfaceEntity? = null
         var campModel: GltfModel? = null
@@ -154,7 +218,7 @@ internal fun SurroundScene(
                 pose = Pose(rotation = panelPose.rotation), parent = parent)
             node = sphere
             // Keep the sharper forward view while reducing the total number of shaded pixels.
-            sphere.setSurfacePixelDimensions(IntSize2d(2560, 1280))
+            sphere.setSurfacePixelDimensions(IntSize2d(3072, 1536))
             val gesture = ListeningGesture()
             var pointer: InputEvent.Pointer? = null
             val interaction = InteractableComponent.create(session) {
@@ -163,11 +227,10 @@ internal fun SurroundScene(
                 when (it.action) {
                     InputEvent.Action.DOWN -> if (pointer == null) {
                         pointer = it.pointerType
-                        gesture.start(it.origin, ray, magnification)
+                        gesture.start(it.origin, ray, magnification, fromHand = it.source == InputEvent.Source.HANDS)
                     }
                     InputEvent.Action.MOVE -> if (pointer == it.pointerType) setZoom(gesture.move(it.origin, ray))
                     InputEvent.Action.UP -> if (pointer == it.pointerType) {
-                        setZoom(gesture.move(it.origin, ray))
                         pointer = null
                         if (gesture.isTap) reveal()
                     }
@@ -176,72 +239,43 @@ internal fun SurroundScene(
             }
             var interactive = false
             val surface = sphere.getSurface()
+            runCatching { surface.setFrameRate(displayRate, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT) }
             val painter = SpacePainter(context)
             lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                var previousPosition = -1L
-                var previousPlaying: Boolean? = null
-                var previousScene: ListeningScene? = null
-                var previousZoom = 0f
-                var visualTime = 0L
-                var lastTick = SystemClock.uptimeMillis()
-                while (true) {
-                    val now = SystemClock.uptimeMillis()
-                    val controls = menuVisible
-                    if (controls && interactive) {
-                        sphere.removeComponent(interaction)
-                        interactive = false
-                        pointer = null
-                    } else if (!controls && !interactive) {
-                        interactive = sphere.addComponent(interaction)
-                    }
-                    val position = music.position
-                    val idle = music.state.value.currentId == null
-                    val playing = music.state.value.playing
-                    val sceneToDraw = selected
-                    if (sceneToDraw == ListeningScene.CAMP && !campAttempted) {
-                        campAttempted = true
-                        try {
-                            val model = GltfModel.create(session, Paths.get("garden/campsite.glb"))
-                            campModel = model
-                            val origin = viewer()?.translation ?: Pose.Identity.translation
-                            camp = GltfModelEntity.create(session, model,
-                                Pose(origin, panelPose.rotation), parent)
-                        } catch (cancelled: CancellationException) {
-                            throw cancelled
-                        } catch (failure: Exception) {
-                            android.util.Log.w("MusicSpace", "Campsite geometry could not open", failure)
+                coroutineScope {
+                    val presentation = MutableStateFlow(SurroundPresentation(
+                        selected, magnification, menuVisible, false, music.visualAudio()))
+                    launch { renderSurround(surface, painter, presentation, onReady) }
+                    var previousScene: ListeningScene? = null
+                    while (true) {
+                        val controls = menuVisible
+                        if (controls && interactive) {
+                            sphere.removeComponent(interaction)
+                            interactive = false
+                            pointer = null
+                        } else if (!controls && !interactive) {
+                            interactive = sphere.addComponent(interaction)
                         }
-                    }
-                    if (sceneToDraw != previousScene) camp?.setEnabled(sceneToDraw == ListeningScene.CAMP)
-                    val campVisible = sceneToDraw == ListeningScene.CAMP && camp != null
-                    val zoomToDraw = magnification
-                    val previewChanged = sceneToDraw != previousScene || zoomToDraw != previousZoom
-                    if (playing || idle) visualTime += (now - lastTick).coerceAtMost(90L)
-                    lastTick = now
-                    val animating = playing || idle || painter.settling || position != previousPosition || playing != previousPlaying
-                    if (previewChanged || animating) {
-                        val frame = music.audioFrame(position)
-                        withContext(Dispatchers.Default) {
-                            val canvas = surface.lockHardwareCanvas()
+                        val scene = selected
+                        if (scene == ListeningScene.CAMP && !campAttempted) {
+                            campAttempted = true
                             try {
-                                if (previousScene == null) {
-                                    android.util.Log.d("MusicSpace", "Panorama buffer ${canvas.width} × ${canvas.height}")
-                                }
-                                painter.draw(canvas, visualTime, frame, true, sceneToDraw, zoomToDraw, campGeometry = campVisible)
+                                val model = GltfModel.create(session, Paths.get("garden/campsite.glb"))
+                                campModel = model
+                                val origin = viewer()?.translation ?: Pose.Identity.translation
+                                camp = GltfModelEntity.create(session, model, Pose(origin, panelPose.rotation), parent)
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (failure: Exception) {
+                                android.util.Log.w("MusicSpace", "Campsite geometry could not open", failure)
                             }
-                            finally { surface.unlockCanvasAndPost(canvas) }
                         }
+                        if (scene != previousScene) camp?.setEnabled(scene == ListeningScene.CAMP)
+                        presentation.value = SurroundPresentation(
+                            scene, magnification, controls, scene == ListeningScene.CAMP && camp != null, music.visualAudio())
+                        previousScene = scene
+                        delay(28L)
                     }
-                    if (previousScene != sceneToDraw) {
-                        android.util.Log.d("MusicSpace", "Rendered ${sceneToDraw.title} in Full Space")
-                    }
-                    if (previousScene == null) onReady()
-                    previousScene = sceneToDraw
-                    previousZoom = zoomToDraw
-                    previousPosition = position
-                    previousPlaying = playing
-                    val interval = if (controls || (!playing && !painter.settling && !idle)) 66L else 33L
-                    delay((interval - (SystemClock.uptimeMillis() - now)).coerceAtLeast(1L))
                 }
             }
         } catch (cancel: CancellationException) {

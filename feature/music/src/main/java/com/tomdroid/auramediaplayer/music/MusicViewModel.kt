@@ -12,6 +12,11 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import com.tomdroid.auramediaplayer.playback.LocalPlayerFactory
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -57,6 +62,7 @@ internal sealed interface MusicIntent {
 internal class MusicViewModel @Inject constructor(
     private val repository: MusicRepository,
     factory: LocalPlayerFactory,
+    private val lookahead: MusicLookahead,
 ) : ViewModel() {
     internal val spectrum = MusicSpectrum()
     private val player = factory.music(spectrum, spectrum::bufferStartsAt)
@@ -96,6 +102,30 @@ internal class MusicViewModel @Inject constructor(
     private val selected get() = mutableState.value.selected
     val position get() = player.currentPosition.coerceAtLeast(0L)
     private var pendingUris = emptySet<String>()
+    private data class PreviewRequest(val uri: String, val id: String, val seekRevision: Int)
+    private data class PreviewWindow(val request: PreviewRequest, val frames: List<TimedAudioFrame>)
+    private var preview: PreviewWindow? = null
+
+    private fun MusicState.previewRequest(): PreviewRequest? {
+        if (!wantsPlayback) return null
+        val song = queue.firstOrNull { it.id == currentId } ?: return null
+        return PreviewRequest(song.uri, song.id, seekRevision)
+    }
+
+    private suspend fun updatePreview(request: PreviewRequest?) {
+        if (request == null || preview?.request != request) preview = null
+        if (request == null) return
+        val cached = preview?.frames.orEmpty()
+        val start = maxOf((position - 650L).coerceAtLeast(0L), (cached.lastOrNull()?.time ?: -1L) + 1)
+        lookahead.chunks(Uri.parse(request.uri), start)
+            .catch { error -> android.util.Log.d("MusicPreview", "Using live audio for cue timing: ${error.javaClass.simpleName}") }
+            .collect { chunk ->
+                val now = position
+                val frames = (preview?.frames.orEmpty() + chunk).filter { it.time >= now - 1050L }
+                preview = PreviewWindow(request, frames)
+                while (chunk.last().time - position > RHYTHM_LEAD_MS + 800L) delay(125)
+            }
+    }
 
     fun accept(intent: MusicIntent) {
         when (intent) {
@@ -136,6 +166,9 @@ internal class MusicViewModel @Inject constructor(
         })
         if (repository.selectedPlaylist == null) save()
         loadSelected()
+        viewModelScope.launch {
+            state.map { it.previewRequest() }.distinctUntilChanged().collectLatest(::updatePreview)
+        }
     }
 
     private fun Song.item() = MediaItem.Builder().setMediaId(id).setUri(uri)
@@ -248,6 +281,18 @@ internal class MusicViewModel @Inject constructor(
     private fun pause() = player.pause()
     fun audioFrame(positionMs: Long = position) =
         if (mutableState.value.playing) spectrum.frameAt(positionMs) else AudioFrame.Quiet
+
+    fun rhythmAt(positionMs: Long, style: RhythmStyle) =
+        visualAudio().rhythmAt(positionMs, style)
+
+    fun visualAudio(): VisualAudio {
+        val state = mutableState.value
+        val frames = preview?.takeIf {
+            it.request.id == state.currentId && it.request.seekRevision == state.seekRevision
+        }?.frames.orEmpty()
+        return VisualAudio(position, System.nanoTime(), state.duration, state.playing, state.currentId == null,
+            spectrum.visualHistory(), frames)
+    }
 
     fun levels() = audioFrame().levels
     internal fun usePointSources(active: Boolean) {

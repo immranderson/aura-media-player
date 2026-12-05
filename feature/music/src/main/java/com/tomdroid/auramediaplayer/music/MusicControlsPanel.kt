@@ -6,7 +6,7 @@ import android.window.OnBackInvokedDispatcher
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
@@ -48,6 +48,8 @@ internal fun MusicControlsPanel(
     var entity by remember(session) { mutableStateOf<PanelEntity?>(null) }
     DisposableEffect(session, source, composition, pixels) {
         val view = ComposeView(context).apply {
+            isFocusableInTouchMode = true
+            defaultFocusHighlightEnabled = false
             setViewTreeLifecycleOwner(source.findViewTreeLifecycleOwner())
             setViewTreeSavedStateRegistryOwner(source.findViewTreeSavedStateRegistryOwner())
             setParentCompositionContext(composition)
@@ -55,25 +57,35 @@ internal fun MusicControlsPanel(
         }
         val backCallback = OnBackInvokedCallback { latestBack() }
         var dispatcher: OnBackInvokedDispatcher? = null
+        var panelCreated = false
         val attachment = object : View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(attached: View) {
+                attached.requestFocus()
                 dispatcher = attached.findOnBackInvokedDispatcher()?.also {
                     it.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, backCallback)
                 }
+                if (panelCreated) onReady(true)
             }
 
             override fun onViewDetachedFromWindow(detached: View) {
                 dispatcher?.unregisterOnBackInvokedCallback(backCallback)
                 dispatcher = null
+                onReady(false)
             }
         }
         view.addOnAttachStateChangeListener(attachment)
         val panel = runCatching {
             PanelEntity.create(session, view, pixels, "Music controls",
-                pose = target, parent = session.scene.activitySpace)
+                pose = target, parent = session.scene.activitySpace).also { created ->
+                val size = created.size
+                if (size.width > 0f && size.height > 0f) {
+                    created.setScale(minOf(.88f / size.width, .59f / size.height))
+                }
+            }
         }.onFailure { android.util.Log.w("MusicSpace", "Could not create music controls", it) }.getOrNull()
         entity = panel
-        onReady(panel != null)
+        panelCreated = panel != null
+        onReady(panelCreated && view.isAttachedToWindow)
         onDispose {
             entity = null
             onReady(false)
@@ -83,11 +95,7 @@ internal fun MusicControlsPanel(
             view.disposeComposition()
         }
     }
-    SideEffect {
-        entity?.let { panel ->
-            val size = panel.size
-            if (size.width > 0f && size.height > 0f) panel.setScale(minOf(.88f / size.width, .59f / size.height))
-            panel.setPose(target, Space.ACTIVITY)
-        }
+    LaunchedEffect(entity, target) {
+        entity?.setPose(target, Space.ACTIVITY)
     }
 }

@@ -13,7 +13,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.channels.Channel
 import kotlin.math.PI
 import kotlin.math.abs
-import kotlin.math.exp
 import kotlin.math.sqrt
 import kotlin.math.cos
 import kotlin.math.sin
@@ -24,7 +23,13 @@ internal data class Levels(val bass: Float, val mid: Float, val high: Float, val
 
 internal const val WAVEFORM_POINTS = 64
 
-internal class AudioFrame(val levels: Levels, private val waveform: FloatArray) {
+internal class AudioFrame(
+    val levels: Levels,
+    private val waveform: FloatArray,
+    val spectrum: ChannelSpectrum = ChannelSpectrum.Quiet,
+    val attacks: Bands = Bands.Quiet,
+    val amplitude: WaveAmplitude = WaveAmplitude.Silent,
+) {
     fun copyWaveform() = waveform.copyOf()
 
     // Magnitudes preserve the contour of the signal without jumping when a new PCM window has a different phase.
@@ -52,23 +57,18 @@ internal class AudioFrame(val levels: Levels, private val waveform: FloatArray) 
     }
 }
 
-/** Two cascaded one-pole crossover stages per channel keep opposite-phase stereo audible to the meter. */
 internal class SpectrumAnalyzer(private val rate: Int, private val channels: Int) {
-    private val low = FloatArray(channels)
-    private val bassFilter = FloatArray(channels)
-    private val highLow = FloatArray(channels)
-    private val highLow2 = FloatArray(channels)
-    private val midFilter = FloatArray(channels)
-    private val lowRate = (1 - exp(-2 * PI * 180 / rate)).toFloat()
-    private val highRate = (1 - exp(-2 * PI * 2400 / rate)).toFloat()
+    private val frequencies = FrequencySpectrum(rate, channels)
+    private val attacks = BandAttacks()
     private val hop = (rate / 50).coerceAtLeast(1)
     private val waveform = FloatArray(WAVEFORM_POINTS)
     private var frames = 0
-    private var bassEnergy = 0f
-    private var midEnergy = 0f
-    private var highEnergy = 0f
     private var previous = Levels.Quiet
     private var bassFloor = 0f
+    private var positivePeak = 0f
+    private var negativePeak = 0f
+    private var sumSquares = 0f
+    val centerDelayMs get() = frequencies.centerDelayMs
     var framesRead = 0L
         private set
 
@@ -78,39 +78,37 @@ internal class SpectrumAnalyzer(private val rate: Int, private val channels: Int
             for (ch in 0 until channels) {
                 val sample = buffer.short / 32768f
                 if (ch == 0) voice = sample
-                low[ch] += lowRate * (sample - low[ch])
-                bassFilter[ch] += lowRate * (low[ch] - bassFilter[ch])
-                // Cascade two high-pass stages by subtracting each stage's low-pass output.
-                highLow[ch] += highRate * (sample - highLow[ch])
-                val upper = sample - highLow[ch]
-                highLow2[ch] += highRate * (upper - highLow2[ch])
-                val treble = upper - highLow2[ch]
-                midFilter[ch] += highRate * (highLow[ch] - low[ch] - midFilter[ch])
-                val mid = midFilter[ch]
-                bassEnergy += bassFilter[ch] * bassFilter[ch]
-                midEnergy += mid * mid
-                highEnergy += treble * treble
+                frequencies.write(ch, sample)
+                positivePeak = maxOf(positivePeak, sample)
+                negativePeak = maxOf(negativePeak, -sample)
+                sumSquares += sample * sample
             }
+            frequencies.advance()
             val index = frames * WAVEFORM_POINTS / hop
             if (abs(voice) > abs(waveform[index])) waveform[index] = voice
             framesRead++
             if (++frames == hop) {
-                val count = (hop * channels).toFloat()
-                fun envelope(energy: Float, old: Float): Float {
-                    val level = (sqrt(energy / count) * 2.8f).coerceIn(0f, 1f)
+                val spectrum = frequencies.measure()
+                fun envelope(first: FrequencyRange, second: FrequencyRange, old: Float): Float {
+                    val a = spectrum.combined(first)
+                    val b = spectrum.combined(second)
+                    val level = sqrt(a * a + b * b).coerceAtMost(1f)
                     return old + (level - old) * if (level > old) 0.75f else 0.17f
                 }
-                val bass = envelope(bassEnergy, previous.bass)
+                val bass = envelope(FrequencyRange.SUB, FrequencyRange.BASS, previous.bass)
                 val transient = ((bass - bassFloor) * 2.2f).coerceIn(0f, 1f)
                 bassFloor += (bass - bassFloor) * 0.09f
-                previous = Levels(bass, envelope(midEnergy, previous.mid), envelope(highEnergy, previous.high),
+                previous = Levels(bass, envelope(FrequencyRange.LOW_MID, FrequencyRange.MID, previous.mid),
+                    envelope(FrequencyRange.PRESENCE, FrequencyRange.AIR, previous.high),
                     maxOf(transient, previous.onset * 0.83f))
-                emit(framesRead * 1000L / rate, AudioFrame(previous, waveform.copyOf()))
+                val offset = framesRead * 1000L / rate
+                val amplitude = WaveAmplitude(maxOf(positivePeak, negativePeak), sqrt(sumSquares / (hop * channels)), positivePeak, negativePeak)
+                emit(offset, AudioFrame(previous, waveform.copyOf(), spectrum, attacks.measure(spectrum, offset), amplitude))
+                positivePeak = 0f
+                negativePeak = 0f
+                sumSquares = 0f
                 waveform.fill(0f)
                 frames = 0
-                bassEnergy = 0f
-                midEnergy = 0f
-                highEnergy = 0f
             }
         }
     }
@@ -122,10 +120,9 @@ internal class MusicSpectrum : BaseAudioProcessor() {
     private var analyzer: SpectrumAnalyzer? = null
     val spatialInput = MutableStateFlow<Channel<PcmBlock>?>(null)
     val decoderEpoch = MutableStateFlow(0)
-    private data class TimedFrame(val time: Long, val audio: AudioFrame)
     // Media3 invokes the processor on its playback thread. Publish immutable history
     // for the main-thread visualizer without sharing the processor's mutable arrays.
-    private val history = MutableStateFlow<List<TimedFrame>>(emptyList())
+    private val history = MutableStateFlow<List<TimedAudioFrame>>(emptyList())
     private var startMs = 0L
     private var nextBufferMs: Long? = null
 
@@ -138,6 +135,7 @@ internal class MusicSpectrum : BaseAudioProcessor() {
 
     override fun onFlush(metadata: StreamMetadata) {
         startMs = metadata.positionOffsetUs / 1000
+        nextBufferMs = null
         history.value = emptyList()
         decoderEpoch.value++
         analyzer = if (inputAudioFormat.sampleRate > 0 && inputAudioFormat.channelCount > 0)
@@ -157,10 +155,12 @@ internal class MusicSpectrum : BaseAudioProcessor() {
             val timestamp = startMs + analysis.framesRead * 1000L / rate
             spatialInput.value?.publishPcm(inputBuffer, decoderEpoch.value, timestamp, rate, inputAudioFormat.channelCount)
         }
-        analysis?.consume(inputBuffer) { offset, frame ->
-            val next = history.value
-            history.value = (if (next.size >= 256) next.drop(1) else next) +
-                TimedFrame(startMs + offset, frame)
+        if (analysis != null) {
+            val decoded = mutableListOf<TimedAudioFrame>()
+            analysis.consume(inputBuffer) { offset, frame ->
+                decoded += TimedAudioFrame((startMs + offset - analysis.centerDelayMs).coerceAtLeast(0L), frame)
+            }
+            if (decoded.isNotEmpty()) history.value = (history.value + decoded).takeLast(256)
         }
         inputBuffer.position(start)
         replaceOutputBuffer(inputBuffer.remaining()).put(inputBuffer).flip()
@@ -168,6 +168,7 @@ internal class MusicSpectrum : BaseAudioProcessor() {
 
     fun at(positionMs: Long): Levels = frameAt(positionMs).levels
 
-    fun frameAt(positionMs: Long): AudioFrame =
-        history.value.lastOrNull { positionMs - it.time in -10L..100L }?.audio ?: AudioFrame.Quiet
+    fun frameAt(positionMs: Long): AudioFrame = visualHistory().audioAt(positionMs)
+
+    fun visualHistory(): List<TimedAudioFrame> = history.value
 }

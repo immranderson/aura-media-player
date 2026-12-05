@@ -1,0 +1,108 @@
+uniform float2 size;
+uniform float time;
+uniform float4 audio;
+uniform float4 frontTimes;
+uniform float4 frontStrengths;
+uniform float surround;
+uniform float sceneId;
+uniform float campGeometry;
+uniform shader campSky;
+uniform float2 campSkySize;
+
+const float TAU = 6.2831853;
+float hash(float2 p) {
+    float3 q = fract(float3(p.xyx) * float3(.1031, .1030, .0973));
+    q += dot(q, q.yzx + 33.33);
+    return fract((q.x + q.y) * q.z);
+}
+
+float stars(float3 ray, float density) {
+    float3 a = abs(ray);
+    float2 uv = a.z >= max(a.x, a.y) ? ray.xy / a.z :
+                (a.y >= a.x ? ray.xz / a.y + 7.0 : ray.zy / a.x + 13.0);
+    float2 cell = floor(uv * density);
+    float seed = hash(cell);
+    float2 offset = float2(seed, hash(cell + 19.71)) * .72 + .14;
+    float d = length(fract(uv * density) - offset);
+    return (1.0 - smoothstep(.015, .15, d)) * smoothstep(.65, .99, seed);
+}
+
+float3 sky(float3 ray) {
+    float dust = sin(ray.x * 8.0 + ray.z * 3.0) * .055
+               + sin(ray.z * 18.0 - ray.x * 5.0) * .025;
+    float latitude = ray.y - ray.x * .27 + dust;
+    float mist = exp(-6.0 * abs(latitude));
+    float grain = .48 + .24 * sin(ray.x * 22.0 + sin(ray.z * 17.0))
+                      + .18 * sin(ray.z * 31.0 + ray.y * 13.0);
+    float points = stars(ray, 78.0) + .38 * stars(ray, 154.0);
+    return float3(.007, .009, .026)
+         + mist * grain * mix(float3(.05,.09,.21), float3(.18,.054,.13), .5 + .5 * ray.x)
+         + points * float3(.68,.83,1.0) * (.7 + .7 * audio.z);
+}
+
+float wavefront(float distance, float speed, float width) {
+    float4 separation = abs(float4(distance) - frontTimes * speed) / width;
+    float4 ring = 1.0 / (1.0 + separation * separation);
+    return min(1.0, dot(frontStrengths, ring * ring));
+}
+
+float3 camp(float3 ray) {
+    // The star and line fields share a fixed horizon projection from the HYG catalog.
+    float azimuth = atan(ray.x, ray.z);
+    float altitude = asin(clamp(ray.y, -1.0, 1.0));
+    float2 atlasUv = float2(.5 + azimuth / TAU, .5 - altitude / 3.14159265);
+    float2 map = float2(campSky.eval(atlasUv * campSkySize).rg);
+    float3 color = float3(.003, .005, .014);
+    float galacticLatitude = dot(ray, float3(.860225, .092140, -.501521));
+    float dust = exp(-10.0 * abs(galacticLatitude)) * (.73 + .27 * sin(25.0 * ray.x + 11.0 * ray.z));
+    color += float3(.024, .036, .073) * dust * (.44 + .52 * audio.x);
+    float skyFront = wavefront(max(0.0, ray.y), .39, .068);
+    float star = map.r * map.r;
+    float trebleResponse = smoothstep(.32, .86, map.r) * .32 * audio.z;
+    color += float3(.68, .80, 1.0) * star * (.73 + trebleResponse + .28 * skyFront);
+    color += float3(.18, .46, .73) * map.g * (.026 + .14 * audio.y + .10 * skyFront);
+    float ridgeline = .025 + .035 * sin(9.0 * azimuth) + .025 * sin(23.0 * azimuth + 1.4);
+    color = mix(float3(.012, .020, .024), color, smoothstep(ridgeline, ridgeline + .012, ray.y));
+    if (campGeometry > .5) return color;
+    float lantern = exp(-14.0 * length(ray - normalize(float3(.27, -.22, 1.0))));
+    color += lantern * float3(.75, .34, .11);
+    float tent = step(abs(ray.x - .27) * .62, ray.y + .245) * step(ray.y, -.13) * step(.72, ray.z);
+    return mix(color, float3(.19, .095, .045) + lantern * .38, tent * .84);
+}
+
+float3 aurora(float3 ray) {
+    float3 color = sky(ray) * .53;
+    float angle = atan(ray.x, ray.z);
+    float y = abs(ray.y);
+    float front = wavefront(y, .27, .055);
+    for (int i = 0; i < 3; ++i) {
+        float lane = float(i);
+        float arch = .29 + lane * .103 + .09 * sin(angle * 2.0 - time * .41 + lane);
+        arch += (.026 * front + .092 * audio.w) * sin(4.0 * angle + time * 1.4);
+        arch += (.016 + audio.y * .035) * sin(angle * 13.0 + lane + time * .94);
+        float glow = exp(-abs(y - arch) * (24.0 + lane * 10.0));
+        float folds = .65 + .24 * sin(35.0 * angle + sin(angle * 6.0 - time * .5)) + audio.z * .13;
+        float3 tint = mix(float3(.08, .70, .49), float3(.43, .15, .78), lane * .42);
+        color += tint * glow * folds * (.20 + audio.x * .23 + .19 * front);
+    }
+    if (ray.y < 0.0) color *= (.26 + .09 * sin(108.0 * ray.y + time * 1.1));
+    return color;
+}
+
+half4 main(float2 pixel) {
+    float2 uv = pixel / size;
+    float3 ray;
+    if (surround > .5) {
+        float longitude = (uv.x - .5) * TAU;
+        float latitude = (.5 - uv.y) * 3.14159265;
+        longitude -= .56 * sin(longitude);
+        latitude -= .27 * sin(2.0 * latitude);
+        ray = float3(sin(longitude) * cos(latitude), sin(latitude), cos(longitude) * cos(latitude));
+    } else {
+        float2 view = (pixel - size * .5) / size.y;
+        ray = normalize(float3(view.x, -view.y, .78));
+    }
+
+    float3 color = sceneId < 4.5 ? camp(ray) : aurora(ray);
+    return half4(half3(sqrt(clamp(color, 0.0, 1.0))), 1.0);
+}

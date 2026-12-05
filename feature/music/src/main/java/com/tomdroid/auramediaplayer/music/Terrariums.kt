@@ -142,7 +142,7 @@ internal fun TerrariumScene(
     session: Session, music: MusicViewModel, gardens: List<Garden>, placements: MutableMap<Int, Pose>, layoutRevision: Int,
     panelPose: Pose?, listenerPose: () -> Pose?, spatialSound: Boolean, canSpatialize: Boolean,
     testRequest: Pair<Int, Int>?, onAudioStatus: (SpeakerStatus) -> Unit,
-    ready: () -> Unit, onUnavailable: () -> Unit,
+    onTap: () -> Unit, ready: () -> Unit, onUnavailable: () -> Unit,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val current by rememberUpdatedState(gardens)
@@ -150,6 +150,7 @@ internal fun TerrariumScene(
     val listener by rememberUpdatedState(listenerPose)
     val test by rememberUpdatedState(testRequest)
     val onReady by rememberUpdatedState(ready)
+    val recallOnTap by rememberUpdatedState(onTap)
     val failed by rememberUpdatedState(onUnavailable)
     val reportSound by rememberUpdatedState(onAudioStatus)
     val speakers = remember(session) { MutableStateFlow<List<TerrariumSpeaker>>(emptyList()) }
@@ -223,6 +224,7 @@ internal fun TerrariumScene(
                                         if (style == GardenStyle.SPEAKER) Vector3(.125f, .19f, .135f)
                                         else Vector3(.18f, .20f, .18f),
                                         round = style == GardenStyle.NEBULA || style == GardenStyle.PLASMA,
+                                        onTap = { recallOnTap() },
                                     ) { pose ->
                                         placements[garden.id] = origin.inverse compose pose
                                     }, if (style.hasVolume) {

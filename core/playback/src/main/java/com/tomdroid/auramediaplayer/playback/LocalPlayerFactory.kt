@@ -119,10 +119,14 @@ class LocalPlayerFactory @Inject constructor(
         return create(renderers, C.AUDIO_CONTENT_TYPE_MUSIC)
     }
 
+    private val dataSources = DefaultDataSource.Factory(context)
+
+    @UnstableApi
+    fun createAnalysisSource(): DataSource = PlaybackSources(resolvers, dataSources)
+
     private fun create(renderers: DefaultRenderersFactory, contentType: Int): Player {
         renderers.setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
-        val local = DefaultDataSource.Factory(context)
-        val source = ProgressiveMediaSource.Factory(DataSource.Factory { PlaybackSources(resolvers, local) })
+        val source = ProgressiveMediaSource.Factory(DataSource.Factory(::createAnalysisSource))
         return ExoPlayer.Builder(context, renderers).setMediaSourceFactory(source).build().apply {
             setAudioAttributes(
                 AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(contentType).build(),

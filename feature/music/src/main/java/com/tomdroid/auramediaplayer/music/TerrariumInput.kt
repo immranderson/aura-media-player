@@ -30,6 +30,7 @@ internal class TerrariumInput(
     private val capture: PointerCapture<InputEvent.Pointer, Entity>,
     private val halfSize: Vector3,
     private val round: Boolean,
+    private val onTap: () -> Unit,
     private val onRelease: (Pose) -> Unit,
 ) {
     private val surfaces = mutableListOf<SurfaceEntity>()
@@ -41,6 +42,7 @@ internal class TerrariumInput(
     private var submitted = Pose.Identity
     private var lastTime = 0L
     private var rotating = false
+    private var dragged = false
     private var closed = false
     private val hovered = mutableSetOf<InputEvent.Pointer>()
 
@@ -89,6 +91,7 @@ internal class TerrariumInput(
                 if (ray.length < .0001f) { capture.release(event.pointerType, housing); pointer = null; return }
                 initialAim = ray.toNormalized()
                 rotating = false
+                dragged = false
                 reach = (initialPose.translation - event.origin).length
                 lastTime = SystemClock.uptimeMillis()
             }
@@ -110,6 +113,7 @@ internal class TerrariumInput(
                 }
                 val turn = orientation(aim) * orientation(initialAim).inverse
                 if (!rotating && shift.length < .04f && Quaternion.angle(Quaternion.Identity, turn) > 18f) rotating = true
+                if (rotating || shift.length > .055f) dragged = true
                 val rotation = if (rotating) turn * initialPose.rotation else initialPose.rotation
                 val target = if (rotating) initialPose.translation else initialPose.translation + shift
                 submitted = Pose(submitted.translation + (target - submitted.translation) * fraction,
@@ -121,6 +125,7 @@ internal class TerrariumInput(
                 pointer = null
                 outline.setEnabled(hovered.isNotEmpty())
                 onRelease(submitted)
+                if (event.action == InputEvent.Action.UP && !dragged) onTap()
             }
         }
     }

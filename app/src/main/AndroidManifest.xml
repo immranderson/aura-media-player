@@ -13,6 +13,7 @@
         android:theme="@style/Theme.AuraMediaPlayer">
         <activity
             android:name=".MainActivity"
+            android:enableOnBackInvokedCallback="true"
             android:exported="true"
             android:theme="@style/Theme.AuraMediaPlayer"
             android:windowSoftInputMode="adjustResize">

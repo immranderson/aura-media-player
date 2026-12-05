@@ -1,6 +1,15 @@
 package com.tomdroid.auramediaplayer.music
 
 import android.content.ContextWrapper
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.HardwareRenderer
+import android.graphics.Paint
+import android.graphics.PixelFormat
+import android.graphics.Path
+import android.graphics.RenderNode
+import android.media.ImageReader
 import android.net.Uri
 import androidx.media3.common.MediaItem
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -9,6 +18,7 @@ import com.tomdroid.auramediaplayer.playback.LocalPlayerFactory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertEquals
@@ -25,9 +35,130 @@ import kotlin.math.sin
 class AudioPipelineTest {
     @Test fun musicShadersCompileOnTheDeviceGraphicsRuntime() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        SpacePainter(context)
+        val painter = SpacePainter(context)
+        val render = RenderNode("music shader check")
+        val canvas = render.beginRecording(320, 160)
+        try {
+            for (scene in listOf(ListeningScene.RESONANCE, ListeningScene.HELIX, ListeningScene.COMET,
+                ListeningScene.CIRCUIT, ListeningScene.STEPS, ListeningScene.PRISM, ListeningScene.CAMP, ListeningScene.AURORA)) {
+                val audio = AudioFrame(Levels(.4f, .2f, .1f, .5f), FloatArray(WAVEFORM_POINTS),
+                    ChannelSpectrum(Bands.of { .25f }, Bands.of { .15f }))
+                val cue = RhythmCue(150, 1, .7f, -.1f)
+                val chart = RhythmFrame(listOf(cue), .1f, .2f, listOf(cue))
+                painter.draw(canvas, 950, audio, true, scene, rhythm = chart)
+                painter.draw(canvas, 980, audio, false, scene, rhythm = chart)
+            }
+        } finally {
+            render.endRecording()
+        }
         TerrariumVolumePainter(context, globe = false)
         TerrariumVolumePainter(context, globe = true)
+    }
+
+    @Test fun rearSeamSplitsTheStrokeAtBothTextureEdges() {
+        val bitmap = Bitmap.createBitmap(320, 160, Bitmap.Config.ARGB_8888)
+        try {
+            val path = Path()
+            val projection = VisualProjection()
+            projection.configure(320, 160, true, 1f)
+            projection.start()
+            projection.line(path, .3f, 0f, -1f)
+            projection.line(path, -.3f, 0f, -1f)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.WHITE
+                style = Paint.Style.STROKE
+                strokeWidth = 4f
+            }
+            Canvas(bitmap).drawPath(path, paint)
+            assertTrue(Color.alpha(bitmap.getPixel(1, 80)) > 240)
+            assertEquals(0, Color.alpha(bitmap.getPixel(160, 80)))
+            assertTrue(Color.alpha(bitmap.getPixel(318, 80)) > 240)
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    @Test fun theAudioWaveChangesTheTunnelSurfaceWhileTheVanishingPointStaysFixed() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val size = 320
+        val frame = AudioFrame(Levels(.8f, .4f, .3f, .7f), FloatArray(WAVEFORM_POINTS),
+            amplitude = WaveAmplitude(.98f, .65f))
+        val profile = AudioWave.from((0L..2600L step 20L).map { TimedAudioFrame(it, frame) }, 0L)
+        val chart = RhythmFrame(emptyList(), 0f, .8f, wave = profile)
+        ImageReader.newInstance(size * 2, size, PixelFormat.RGBA_8888, 2).use { target ->
+            val root = RenderNode("tunnel response check").apply { setPosition(0, 0, size * 2, size) }
+            val renderer = HardwareRenderer()
+            val painter = SpacePainter(context)
+            try {
+                renderer.setSurface(target.surface)
+                renderer.setContentRoot(root)
+                suspend fun render(audio: AudioFrame, rhythm: RhythmFrame, scene: ListeningScene = ListeningScene.HELIX): IntArray {
+                    val canvas = root.beginRecording()
+                    try {
+                        painter.draw(canvas, 1800L, audio, true, scene, rhythm = rhythm)
+                    } finally {
+                        root.endRecording()
+                    }
+                    renderer.createRenderRequest().setWaitForPresent(true).syncAndDraw()
+                    val image = withTimeoutOrNull(2500) {
+                        var ready = target.acquireNextImage()
+                        while (ready == null) {
+                            delay(10)
+                            ready = target.acquireNextImage()
+                        }
+                        ready
+                    } ?: error("The hardware renderer did not produce a tunnel frame")
+                    image.use {
+                        val plane = it.planes.first()
+                        val bytes = plane.buffer
+                        return IntArray(size * 2 * size) { index ->
+                            val offset = (index / (size * 2)) * plane.rowStride + (index % (size * 2)) * plane.pixelStride
+                            Color.rgb(bytes.get(offset).toInt() and 255, bytes.get(offset + 1).toInt() and 255,
+                                bytes.get(offset + 2).toInt() and 255)
+                        }
+                    }
+                }
+                val quiet = render(AudioFrame.Quiet, RhythmFrame.Quiet)
+                val loud = render(frame, chart)
+                val moved = quiet.indices.count { index ->
+                    val change = kotlin.math.abs(Color.blue(quiet[index]) - Color.blue(loud[index])) +
+                        kotlin.math.abs(Color.green(quiet[index]) - Color.green(loud[index]))
+                    change > 42
+                }
+                assertTrue("changed waveform pixels: $moved", moved > 850)
+                val center = size * size + size
+                assertEquals(quiet[center], loud[center])
+                val transient = (0L..2600L step 20L).map { time ->
+                    val peak = listOf(420L, 850L, 1290L, 1860L, 2350L).maxOf { beat ->
+                        (1f - kotlin.math.abs(beat - time) / 190f).coerceIn(0f, 1f)
+                    }
+                    TimedAudioFrame(time, AudioFrame(Levels.Quiet, FloatArray(WAVEFORM_POINTS),
+                        amplitude = WaveAmplitude(peak, peak * .55f, peak, peak * .52f)))
+                }
+                val approaching = RhythmFrame.Quiet.copy(wave = AudioWave.from(transient, 120L))
+                val closer = RhythmFrame.Quiet.copy(wave = AudioWave.from(transient, 420L))
+                val firstWave = render(frame, approaching)
+                val nextWave = render(frame, closer)
+                assertEquals(firstWave[center], nextWave[center])
+                assertTrue(firstWave.indices.count { firstWave[it] != nextWave[it] } > 1000)
+                if (InstrumentationRegistry.getArguments().getString("captureTunnel") == "true") {
+                    val prism = render(frame, closer, ListeningScene.PRISM)
+                    for ((name, pixels) in listOf("helix" to nextWave, "prism" to prism)) {
+                        val image = Bitmap.createBitmap(pixels, size * 2, size, Bitmap.Config.ARGB_8888)
+                        try {
+                            File(context.cacheDir, "surface-wave-$name.png").outputStream().use {
+                                image.compress(Bitmap.CompressFormat.PNG, 100, it)
+                            }
+                        } finally {
+                            image.recycle()
+                        }
+                    }
+                }
+            } finally {
+                renderer.destroy()
+            }
+        }
+        Unit
     }
 
     @Test fun savedRoomLayoutRestoresObjectPosesAndSpeakerRoutes() {
@@ -62,18 +193,49 @@ class AudioPipelineTest {
         } finally { activityContext.deleteSharedPreferences(name) }
     }
 
+    @Test fun previewReadsTheSameHitSecondsEarlyAndAfterASeek() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val file = File.createTempFile("lookahead", ".wav", context.cacheDir)
+        try {
+            writeWave(file, 4) { frame, rate ->
+                val time = frame.toFloat() / rate
+                if (time in 2.32f..2.54f) 8000 * sin(2 * PI * 1200 * frame / rate) else 0.0
+            }
+            val preview = MusicLookahead(context, LocalPlayerFactory(context))
+            for (start in listOf(0L, 1800L)) {
+                val frames = withTimeoutOrNull(10000) {
+                    preview.chunks(Uri.fromFile(file), start).toList().flatten()
+                }.orEmpty()
+                assertTrue("preview decoded across the hit after starting at $start: ${frames.size}", frames.isNotEmpty())
+                assertTrue(frames.first().time >= start)
+                assertTrue(frames.zipWithNext().all { (before, after) -> before.time < after.time })
+                val early = rhythmFrame(frames, start, RhythmStyle.STEPS)
+                val cue = early.cues.first { it.offsetMs + start in 2290L..2390L && it.lane == 1 }
+                assertEquals(0f, early.impact, .001f)
+                assertTrue(rhythmFrame(frames, start + cue.offsetMs, RhythmStyle.STEPS).impact > .2f)
+            }
+        } finally {
+            file.delete()
+        }
+        Unit
+    }
+
+    private fun writeWave(file: File, seconds: Int, value: (Int, Int) -> Double) {
+        val rate = 24000
+        val bytes = rate * 2 * seconds
+        val wave = ByteBuffer.allocate(44 + bytes).order(ByteOrder.LITTLE_ENDIAN)
+        wave.put("RIFF".toByteArray()).putInt(bytes + 36).put("WAVEfmt ".toByteArray())
+            .putInt(16).putShort(1).putShort(1).putInt(rate).putInt(rate * 2).putShort(2).putShort(16)
+            .put("data".toByteArray()).putInt(bytes)
+        repeat(bytes / 2) { wave.putShort(value(it, rate).toInt().toShort()) }
+        file.writeBytes(wave.array())
+    }
+
     @Test fun localDecoderDrivesTheMeterAcrossASeekAndPlaylistTransition() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val source = File.createTempFile("tone", ".wav", context.cacheDir)
         try {
-            val rate = 24000
-            val bytes = rate * 2 * 3
-            val wave = ByteBuffer.allocate(44 + bytes).order(ByteOrder.LITTLE_ENDIAN)
-            wave.put("RIFF".toByteArray()).putInt(bytes + 36).put("WAVEfmt ".toByteArray())
-                .putInt(16).putShort(1).putShort(1).putInt(rate).putInt(rate * 2).putShort(2).putShort(16)
-                .put("data".toByteArray()).putInt(bytes)
-            repeat(bytes / 2) { wave.putShort((8000 * sin(2 * PI * 60 * it / rate)).toInt().toShort()) }
-            source.writeBytes(wave.array())
+            writeWave(source, 3) { frame, rate -> 8000 * sin(2 * PI * 60 * frame / rate) }
             withContext(Dispatchers.Main) {
                 val spectrum = MusicSpectrum()
                 val decodedTime = kotlinx.coroutines.flow.MutableStateFlow(-1L)

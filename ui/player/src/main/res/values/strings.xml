@@ -2,6 +2,7 @@
     <string name="app_name">Aura Media Player</string>
     <string name="switch_to_full_space">Enter Full Space</string>
     <string name="open_video">Open video</string>
+    <string name="open_photos">Photos</string>
     <string name="empty_video">Choose a video from your device</string>
     <string name="error_audio_codec">This file’s audio codec is unsupported.</string>
     <string name="seek_video">Seek video</string>

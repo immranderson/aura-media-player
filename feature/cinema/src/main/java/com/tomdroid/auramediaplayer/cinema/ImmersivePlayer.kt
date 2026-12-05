@@ -77,6 +77,7 @@ fun ImmersivePlayer(
     onOpen: () -> Unit,
     onMusic: () -> Unit,
     onMacMedia: (() -> Unit)? = null,
+    onPhotos: (() -> Unit)? = null,
 ) {
     val cinema: CinemaViewModel = viewModel()
     val state by cinema.state.collectAsStateWithLifecycle()
@@ -384,7 +385,8 @@ fun ImmersivePlayer(
         }
     }
     if (currentScreen == null || controlPanelReady == false) {
-        if (creationFinished) WindowPlayer(playback, onOpen, onFullSpace = null, onMusic = onMusic, onMacMedia = onMacMedia)
+        if (creationFinished) WindowPlayer(playback, onOpen, onFullSpace = null, onMusic = onMusic,
+            onMacMedia = onMacMedia, onPhotos = onPhotos)
     } else {
         if (controlPanelReady == true) {
             DisposableEffect(session, currentScreen) {
@@ -498,6 +500,7 @@ fun ImmersivePlayer(
                                     }
                                 } else {
                                     onMacMedia?.let { TextButton(onClick = it) { Text("Mac media") } }
+                                    onPhotos?.let { TextButton(onClick = it) { Text(stringResource(PlayerR.string.open_photos)) } }
                                     DepthOptions(generatedDepth, depthStrength, playback.stereo.sideBySide, depthStatus, onEnabled = {
                                         if (movie != null) cinema.accept(Intent.SetDepth(movie, it))
                                     }, onStrength = { depthStrength = it }, onStrengthFinished = {

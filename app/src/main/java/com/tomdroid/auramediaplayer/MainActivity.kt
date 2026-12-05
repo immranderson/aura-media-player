@@ -1,5 +1,7 @@
 package com.tomdroid.auramediaplayer
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -7,6 +9,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.viewModels
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -18,6 +21,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.xr.compose.platform.LocalSession
 import androidx.xr.compose.platform.LocalSpatialCapabilities
 import androidx.xr.scenecore.scene
@@ -30,19 +34,34 @@ import com.tomdroid.auramediaplayer.playerui.WindowPlayer
 import com.tomdroid.auramediaplayer.ui.theme.AuraMediaPlayerTheme
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
     private val playback: LocalPlayback by viewModels()
+    private val incomingVideo = MutableStateFlow<Uri?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) receiveVideo(intent)
         enableEdgeToEdge()
         setContent {
             AuraMediaPlayerTheme {
                 PlayerApp()
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        receiveVideo(intent)
+    }
+
+    private fun receiveVideo(intent: Intent) {
+        if (intent.action != Intent.ACTION_SEND || intent.type?.startsWith("video/") != true) return
+        val clip = intent.clipData?.takeIf { it.itemCount == 1 }?.getItemAt(0)?.uri
+        val uri = intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java) ?: clip
+        if (uri?.scheme == "content") incomingVideo.value = uri
     }
 
     @Composable
@@ -53,6 +72,14 @@ class MainActivity : ComponentActivity() {
         var showMac by rememberSaveable { mutableStateOf(false) }
         var returnToFullSpace by rememberSaveable { mutableStateOf(false) }
         var pendingTrack by remember { mutableStateOf<SharedMusicTrack?>(null) }
+        val sharedVideo by incomingVideo.collectAsStateWithLifecycle()
+        LaunchedEffect(sharedVideo) {
+            val uri = sharedVideo ?: return@LaunchedEffect
+            incomingVideo.value = null
+            showMac = false
+            showMusic = false
+            playback.open(uri)
+        }
         val openMac = {
             playback.pause()
             returnToFullSpace = spatial
@@ -65,15 +92,21 @@ class MainActivity : ComponentActivity() {
             showMusic = true
         }
         var enterAfterPicking by rememberSaveable { mutableStateOf(false) }
-        val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val openPickedVideo: (Uri?) -> Unit = { uri ->
             uri?.let(playback::open)
             if (uri != null && enterAfterPicking && !spatial) session?.scene?.requestFullSpace()
             enterAfterPicking = false
         }
+        val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument(), openPickedVideo)
+        val photos = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia(), openPickedVideo)
         // Some providers report AVI and MKV files as generic binary documents.
         val openVideo = {
             enterAfterPicking = session != null && (spatial || playback.title == null)
             picker.launch(arrayOf("*/*"))
+        }
+        val openPhotos = {
+            enterAfterPicking = session != null && (spatial || playback.title == null)
+            photos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
         }
 
         DisposableEffect(playback) {
@@ -116,13 +149,14 @@ class MainActivity : ComponentActivity() {
             MusicPlayer(session, onVideo = { showMusic = false }, onMacMedia = openMac,
                 sharedTrack = pendingTrack, onSharedTrackOpened = { pendingTrack = null })
         } else if (session != null && spatial) {
-            ImmersivePlayer(session, playback, openVideo, openMusic, onMacMedia = openMac)
+            ImmersivePlayer(session, playback, openVideo, openMusic, onMacMedia = openMac, onPhotos = openPhotos)
         } else {
             WindowPlayer(
                 playback = playback,
                 onOpen = openVideo,
                 onMusic = openMusic,
                 onMacMedia = openMac,
+                onPhotos = openPhotos,
                 onFullSpace = session?.takeIf { playback.title != null }?.let { { it.scene.requestFullSpace() } },
             )
         }

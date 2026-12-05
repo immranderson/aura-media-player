@@ -13,6 +13,7 @@ import kotlinx.coroutines.launch
 internal data class MacMediaState(
     val mac: String? = null,
     val folder: String? = null,
+    val pin: String? = null,
     val path: List<String> = emptyList(),
     val items: List<MacItem> = emptyList(),
     val busy: Boolean = false,
@@ -23,6 +24,7 @@ internal sealed interface MacMediaIntent {
     data class Pair(val link: String) : MacMediaIntent
     data class PairCode(val mac: NearbyMac, val code: String) : MacMediaIntent
     data class Enter(val name: String) : MacMediaIntent
+    data class Discovered(val endpoint: MacEndpoint) : MacMediaIntent
     data object Up : MacMediaIntent
     data object Refresh : MacMediaIntent
     data object Disconnect : MacMediaIntent
@@ -57,6 +59,13 @@ internal class MacMediaViewModel @Inject constructor(
                         }
                         MacMediaIntent.Up -> browse(mutableState.value.path.dropLast(1))
                         MacMediaIntent.Refresh -> if (repository.saved != null) browse(mutableState.value.path)
+                        is MacMediaIntent.Discovered -> {
+                            val current = repository.saved?.endpoint
+                            if (current?.pin == intent.endpoint.pin) {
+                                if (current != intent.endpoint) browse(emptyList(), intent.endpoint)
+                                else if (mutableState.value.error != null) browse(emptyList())
+                            }
+                        }
                         MacMediaIntent.Disconnect -> {
                             repository.disconnect()
                             mutableState.value = rootState()
@@ -75,7 +84,7 @@ internal class MacMediaViewModel @Inject constructor(
         }
     }
 
-    private fun rootState() = repository.saved.let { MacMediaState(mac = it?.name, folder = it?.folder) }
+    private fun rootState() = repository.saved.let { MacMediaState(mac = it?.name, folder = it?.folder, pin = it?.endpoint?.pin) }
 
     private suspend fun pair(connect: suspend () -> Unit) {
         mutableState.value = mutableState.value.copy(busy = true, error = null)
@@ -84,11 +93,11 @@ internal class MacMediaViewModel @Inject constructor(
         browse(emptyList())
     }
 
-    private suspend fun browse(path: List<String>) {
+    private suspend fun browse(path: List<String>, discovered: MacEndpoint? = null) {
         val current = mutableState.value
         mutableState.value = current.copy(busy = true, error = null)
-        val items = repository.list(path)
-        mutableState.value = current.copy(path = path, items = items, busy = false, error = null)
+        val folder = repository.list(path, discovered)
+        mutableState.value = current.copy(folder = folder.name, path = path, items = folder.items, busy = false, error = null)
     }
 
     fun accept(intent: MacMediaIntent) { intents.trySend(intent) }

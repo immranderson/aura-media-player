@@ -24,8 +24,9 @@ import org.json.JSONObject
 
 internal enum class MacItemKind { FOLDER, VIDEO, AUDIO }
 internal data class MacItem(val name: String, val kind: MacItemKind)
+internal data class MacFolder(val name: String, val items: List<MacItem>)
 
-internal class MacConnection(
+internal data class MacConnection(
     val endpoint: MacEndpoint,
     val token: String,
     val name: String,
@@ -59,8 +60,12 @@ private fun pinnedSocketFactory(pin: String): SSLSocketFactory {
 
         override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) {
             val certificate = chain.firstOrNull() ?: throw CertificateException("Mac certificate is absent")
-            val actual = MessageDigest.getInstance("SHA-256").digest(certificate.encoded)
-            if (!MessageDigest.isEqual(wanted, actual)) throw CertificateException("The Mac certificate changed")
+            val digest = MessageDigest.getInstance("SHA-256")
+            val keyPin = digest.digest(certificate.publicKey.encoded)
+            // Older helpers used the certificate digest. Current helpers keep the key across certificate renewals.
+            if (!MessageDigest.isEqual(wanted, keyPin) && !MessageDigest.isEqual(wanted, digest.digest(certificate.encoded))) {
+                throw CertificateException("The Mac identity changed")
+            }
             certificate.checkValidity()
         }
     }
@@ -120,7 +125,11 @@ internal class MacMediaRepository @Inject constructor(@ApplicationContext contex
     private fun savePairing(endpoint: MacEndpoint, tls: SSLSocketFactory, body: JSONObject) {
         val token = body.getString("token")
         require(token.matches(Regex("[A-Za-z0-9_-]{43}")))
-        val paired = MacConnection(endpoint, token, body.getString("name"), body.getString("folder"), tls)
+        save(MacConnection(endpoint, token, body.getString("name"), body.getString("folder"), tls))
+    }
+
+    private fun save(paired: MacConnection) {
+        val endpoint = paired.endpoint
         val bytes = JSONObject().put("host", endpoint.host).put("port", endpoint.port).put("pin", endpoint.pin)
             .put("token", paired.token).put("name", paired.name).put("folder", paired.folder).toString().encodeToByteArray()
         val file = store.startWrite()
@@ -134,14 +143,17 @@ internal class MacMediaRepository @Inject constructor(@ApplicationContext contex
         connection.value = paired
     }
 
-    suspend fun list(path: List<String>): List<MacItem> = withContext(Dispatchers.IO) {
-        val server = saved ?: throw MacMediaError("Pair with a Mac first.")
+    suspend fun list(path: List<String>, discovered: MacEndpoint? = null): MacFolder = withContext(Dispatchers.IO) {
+        val current = saved ?: throw MacMediaError("Pair with a Mac first.")
+        val server = discovered?.takeIf { it.pin == current.endpoint.pin }?.let { current.copy(endpoint = it) } ?: current
         val request = server.open("/v1/list", path.joinToString("/"))
         try {
             if (request.responseCode == 401) throw MacMediaError("Pair this Aura with the Mac again.")
             if (request.responseCode == 404) throw MacMediaError("This folder is no longer available.")
-            val entries = request.readJson().getJSONArray("items")
-            buildList {
+            val body = request.readJson()
+            val folder = body.optString("folder", server.folder)
+            val entries = body.getJSONArray("items")
+            val items = buildList {
                 for (index in 0 until entries.length()) {
                     val entry = entries.getJSONObject(index)
                     val name = entry.getString("name")
@@ -149,6 +161,9 @@ internal class MacMediaRepository @Inject constructor(@ApplicationContext contex
                     if (kind != null && name.isNotEmpty() && '/' !in name && !name.startsWith('.')) add(MacItem(name, kind))
                 }
             }
+            val updated = server.copy(folder = folder)
+            if (updated != current) save(updated)
+            MacFolder(folder, items)
         } finally {
             request.disconnect()
         }

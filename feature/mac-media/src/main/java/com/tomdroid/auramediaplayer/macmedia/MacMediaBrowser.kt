@@ -40,6 +40,10 @@ fun MacMediaBrowser(onOpen: (SharedMacMedia) -> Unit, onClose: () -> Unit) {
     var localAccess by remember {
         mutableStateOf(Build.VERSION.SDK_INT < 37 || context.checkSelfPermission(localPermission) == PackageManager.PERMISSION_GRANTED)
     }
+    val nearby = if (localAccess) model.nearby.collectAsStateWithLifecycle(initialValue = emptyList()).value else emptyList()
+    LaunchedEffect(nearby, state.pin) {
+        nearby.firstOrNull { it.endpoint.pin == state.pin }?.endpoint?.let { model.accept(MacMediaIntent.Discovered(it)) }
+    }
     val network = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         val intent = pendingIntent
         pendingIntent = null
@@ -120,7 +124,6 @@ fun MacMediaBrowser(onOpen: (SharedMacMedia) -> Unit, onClose: () -> Unit) {
                             Text("Open Aura Share on your Mac and choose a folder.")
                             TextButton(onClick = { showAlternatives = true }) { Text("Other ways to pair") }
                             if (localAccess) {
-                                val nearby by model.nearby.collectAsStateWithLifecycle(initialValue = emptyList())
                                 if (nearby.isEmpty()) Text("Looking for Macs on this Wi‑Fi…")
                                 LazyColumn {
                                     items(nearby, key = { "${it.endpoint.host}:${it.endpoint.port}:${it.endpoint.pin}" }) { item ->

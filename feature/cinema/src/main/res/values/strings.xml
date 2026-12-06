@@ -29,7 +29,7 @@
     <string name="hold_seconds">%1$.2f sec</string>
     <string name="hand_permission_denied">Allow hand tracking for wrist rotation and the palm shortcut.</string>
     <string name="hand_unavailable">This XR session couldn’t start hand tracking.</string>
-    <string name="curve_gesture_hint">Pinch the movie or an edge bar to move it. Turn your hand while holding to rotate. Drag a highlighted corner to resize. Drag a middle handle up or down to bend the sides or the top and bottom. Center brings the screen back in front of you.</string>
+    <string name="curve_gesture_hint">Pinch the movie or an edge bar to move it. Turn your hand while holding to rotate. Drag a highlighted corner to resize. Drag a curve handle down to bend toward you or up to bend away. Center brings the screen back in front of you.</string>
     <string name="stereo_auto">Auto</string>
     <string name="stereo_mono">2D</string>
     <string name="stereo_half">Half SBS</string>
@@ -47,10 +47,15 @@
     <string name="generated_depth_strength">Depth strength</string>
     <string name="generated_depth_percent">%1$d%%</string>
     <string name="profile_modified">Preset modified</string>
-    <string name="depth_2d">2D</string>
     <string name="depth_3d">3D</string>
+    <string name="depth_native_3d">Native 3D</string>
     <string name="depth_show_2d">Compare in 2D</string>
-    <string name="depth_show_3d">Return to 3D</string>
+    <string name="depth_show_3d">Show in 3D</string>
     <string name="depth_smooth">Smooth depth</string>
     <string name="depth_edge_aware">Edge-aware depth</string>
+    <string name="depth_model">Depth model</string>
+    <string name="depth_zipdepth">ZipDepth</string>
+    <string name="depth_zipdepth_fast">ZipDepth Fast</string>
+    <string name="depth_midas">MiDaS</string>
+    <string name="depth_fast_hint">Uses 8-bit weights for more frequent updates. Some edges may have less depth detail.</string>
 </resources>

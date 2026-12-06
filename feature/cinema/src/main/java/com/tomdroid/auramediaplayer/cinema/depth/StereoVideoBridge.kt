@@ -12,6 +12,8 @@ import android.os.HandlerThread
 import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
+import com.tomdroid.auramediaplayer.cinema.DEFAULT_DEPTH_STRENGTH
+import com.tomdroid.auramediaplayer.cinema.DepthModel
 import com.tomdroid.auramediaplayer.cinema.DepthSynthesis
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -36,6 +38,7 @@ internal class StereoVideoBridge(
     private val output: Surface,
     private val width: Int,
     private val height: Int,
+    modelChoice: DepthModel = DepthModel.ZIP_DEPTH,
 ) {
     private data class Sample(
         val rgba: ByteBuffer,
@@ -54,7 +57,7 @@ internal class StereoVideoBridge(
     private val thread = HandlerThread("Cinema stereo GL").also { it.start() }
     private val handler = Handler(thread.looper)
     private val inputReady = CompletableDeferred<Surface>()
-    private val modelReady = CompletableDeferred<Unit>()
+    private val modelReady = CompletableDeferred<DepthInput>()
     private val firstFrame = CompletableDeferred<Unit>()
     private val error = CompletableDeferred<Throwable>()
     private val samples = Channel<Sample>(capacity = 1)
@@ -80,14 +83,16 @@ internal class StereoVideoBridge(
     private var previousFrame = 0L
     private var previousTimestamp = Long.MIN_VALUE
     private var lastMotion: MovieMotion.Frame? = null
+    private var lastDecodedAt = 0L
     private data class Presentation(val flat: Boolean, val synthesis: DepthSynthesis)
-    private var presentation = Presentation(false, DepthSynthesis.SMOOTH)
+    private var presentation = Presentation(false, DepthSynthesis.EDGE_AWARE)
     private var lastDrawnPresentation = presentation
-    private var strength = .018f
-    private var inFlight: Sample? = null
-    private var queuedCut: Sample? = null
+    private var strength = DEFAULT_DEPTH_STRENGTH * .03f
+    private var paused = false
+    private var inFlight = false
     private var generation = 0
     private var lastCapture = 0L
+    private val captureGap = if (modelChoice == DepthModel.ZIP_DEPTH_FAST) 34L else 46L
     private val metrics = DepthPlaybackMetrics()
     private var stopped = false
     private var currentMap: DepthMap? = null
@@ -95,7 +100,9 @@ internal class StereoVideoBridge(
     private var reportedInference = false
     private val coordinates = ByteBuffer.allocateDirect(VERTICES.size * Float.SIZE_BYTES)
         .order(ByteOrder.nativeOrder()).asFloatBuffer().apply { put(VERTICES); rewind() }
-    private val captures = Array(2) { ByteBuffer.allocateDirect(DEPTH_SIZE * DEPTH_SIZE * 4) }
+    private lateinit var modelInput: DepthInput
+    private lateinit var capturePixels: ByteBuffer
+    private val aspect = width * .5f / height
     private val upload = ByteBuffer.allocateDirect(DEPTH_SIZE * DEPTH_SIZE)
     private val transform = FloatArray(16)
     private var positionAttribute = 0
@@ -109,11 +116,12 @@ internal class StereoVideoBridge(
 
     private val inference = scope.launch(Dispatchers.Default) {
         try {
-            MovieDepthEstimator(context.applicationContext).use { model ->
-                modelReady.complete(Unit)
+            MovieDepthEstimator.open(context.applicationContext, modelChoice).use { model ->
+                val fit = model.input.fit(aspect)
+                modelReady.complete(model.input)
                 for (sample in samples) {
                     val start = SystemClock.uptimeMillis()
-                    val depth = model.estimate(sample.rgba, sample.generation, sample.capturedAt)
+                    val depth = model.estimate(sample.rgba, sample.generation, sample.capturedAt, fit)
                     val elapsed = SystemClock.uptimeMillis() - start
                     handler.post {
                         val accepted = sample.generation == generation && !stopped && depth != null
@@ -121,18 +129,24 @@ internal class StereoVideoBridge(
                         if (accepted) {
                             try {
                                 uploadDepth(depth, sample)
+                                if (paused) {
+                                    confidence = 1f
+                                    redraw()
+                                }
                                 if (!reportedInference) {
-                                    Log.i(TAG, "MiDaS depth rendered, inference ${elapsed} ms")
+                                    Log.i(TAG, "${model.name} depth rendered, inference ${elapsed} ms")
                                     reportedInference = true
                                 }
                             } catch (failure: RuntimeException) {
                                 fail(failure)
                             }
                         }
-                        inFlight = null
-                        val priority = queuedCut
-                        queuedCut = null
-                        if (!stopped && priority != null && priority.generation == generation) submit(priority)
+                        inFlight = false
+                        if (!stopped && sample.generation != generation) {
+                            // The decoder has kept advancing during the old inference. Sample
+                            // the latest latched frame of the new shot as soon as the worker is free.
+                            lastMotion?.let { captureDepth(it, lastDecodedAt) }
+                        }
                     }
                 }
             }
@@ -149,8 +163,10 @@ internal class StereoVideoBridge(
     }
 
     suspend fun start(): Surface {
-        modelReady.await()
+        val input = modelReady.await()
         handler.post {
+            modelInput = input
+            capturePixels = ByteBuffer.allocateDirect(input.width * input.height * 4)
             try { inputReady.complete(initialize()) } catch (failure: RuntimeException) { fail(failure) }
         }
         return inputReady.await()
@@ -159,20 +175,30 @@ internal class StereoVideoBridge(
     suspend fun awaitFirstFrame() = firstFrame.await()
     suspend fun awaitFailure(): Nothing = throw error.await()
 
-    fun setStrength(value: Float) { handler.post { strength = value.coerceIn(0f, .03f) } }
+    fun setStrength(value: Float, paused: Boolean = false) {
+        handler.post {
+            val updated = value.coerceIn(0f, .03f)
+            if (stopped || strength == updated) return@post
+            strength = updated
+            if (paused && currentMap != null && !presentation.flat) redraw()
+        }
+    }
 
-    fun setPresentation(flat: Boolean, paused: Boolean, synthesis: DepthSynthesis = DepthSynthesis.SMOOTH) {
+    fun setPresentation(flat: Boolean, paused: Boolean, synthesis: DepthSynthesis = DepthSynthesis.EDGE_AWARE) {
         handler.post {
             if (stopped) return@post
+            this.paused = paused
             presentation = Presentation(flat, synthesis)
-            val frame = lastMotion
-            if (paused && frame != null && lastDrawnPresentation != presentation) {
-                try {
-                    submitPicture(frame, SystemClock.uptimeMillis(), System.nanoTime())
-                } catch (failure: RuntimeException) {
-                    fail(failure)
-                }
-            }
+            if (paused && lastDrawnPresentation != presentation) redraw()
+        }
+    }
+
+    private fun redraw() {
+        val frame = lastMotion ?: return
+        try {
+            submitPicture(frame, SystemClock.uptimeMillis(), System.nanoTime())
+        } catch (failure: RuntimeException) {
+            fail(failure)
         }
     }
 
@@ -180,6 +206,7 @@ internal class StereoVideoBridge(
         handler.post {
             motion.reset()
             lastMotion = null
+            metrics.seek()
             invalidateDepth()
         }
     }
@@ -188,7 +215,6 @@ internal class StereoVideoBridge(
         generation++
         currentMap = null
         fadingMap = null
-        queuedCut = null
         confidence = 0f
         lastCapture = 0L
     }
@@ -257,7 +283,7 @@ internal class StereoVideoBridge(
                 0, GL_LUMINANCE, GL_UNSIGNED_BYTE, null)
         }
         glGenFramebuffers(framebuffers.size, framebuffers, 0)
-        configureCapture(framebuffers[0], captureTexture, DEPTH_SIZE, DEPTH_SIZE)
+        configureCapture(framebuffers[0], captureTexture, modelInput.width, modelInput.height)
         configureCapture(framebuffers[1], motionTexture, MovieMotion.WIDTH, MovieMotion.HEIGHT)
         configureCapture(framebuffers[2], alignedDepthTexture, DEPTH_SIZE, DEPTH_SIZE)
         for (texture in localTextures) {
@@ -284,6 +310,8 @@ internal class StereoVideoBridge(
         transformUniform = glGetUniformLocation(program, "textureTransform")
         strengthUniform = glGetUniformLocation(program, "strength")
         inputUniform = glGetUniformLocation(program, "modelInput")
+        val fit = modelInput.fit(aspect)
+        glUniform2f(glGetUniformLocation(program, "modelFit"), fit.x, fit.y)
         glEnableVertexAttribArray(positionAttribute)
         glVertexAttribPointer(positionAttribute, 2, GL_FLOAT, false, 0, coordinates)
         check(glGetError() == GL_NO_ERROR) { "Could not initialize the stereo shaders" }
@@ -332,41 +360,45 @@ internal class StereoVideoBridge(
         }
 
         lastMotion = movieFrame
+        lastDecodedAt = start
         val map = currentMap
         val frameDelta = (start - previousFrame).coerceIn(0L, 75L)
         previousFrame = start
         if (map != null) {
             val age = start - map.capturedAt
-            val freshness = falloff(age.toFloat(), 350f, 620f)
-            // Each patch evaluates its own match. Use the global confidence only for map age.
-            val target = freshness
-            val timeConstant = if (target < confidence) 40f else 75f
+            val target = depthFreshness(age, movieFrame.residual)
+            val timeConstant = if (target < confidence) 14f else 36f
             confidence += (target - confidence) * (1f - exp(-frameDelta / timeConstant))
         }
-        submitPicture(movieFrame, start, timestamp)
-        metrics.frame(start, SystemClock.uptimeMillis(), map?.capturedAt?.takeIf { confidence > .02f && !presentation.flat })
+        val warped = submitPicture(movieFrame, start, timestamp)
+        metrics.frame(start, SystemClock.uptimeMillis(), map?.capturedAt?.takeUnless { presentation.flat }, warped)
         firstFrame.complete(Unit)
 
-        val running = inFlight
-        if (movieFrame.cut || (running == null && start - lastCapture >= 90L)) {
-            val capture = if (running?.rgba === captures[0]) captures[1] else captures[0]
-            readVideo(framebuffers[0], DEPTH_SIZE, DEPTH_SIZE, capture, 1)
-            val sample = Sample(capture, generation, start, movieFrame)
-            lastCapture = start
-            // A native inference cannot be interrupted. Keep the cut frame in the spare
-            // buffer and submit it as soon as the worker returns, without waiting for another frame.
-            if (running == null) submit(sample) else queuedCut = sample
+        if (!inFlight && start - lastCapture >= captureGap) {
+            captureDepth(movieFrame, start)
         }
     }
 
-    private fun submitPicture(movieFrame: MovieMotion.Frame, now: Long, timestamp: Long) {
-        val map = currentMap
-        if (map == null || presentation.flat) {
+    private fun captureDepth(movieFrame: MovieMotion.Frame, capturedAt: Long) {
+        try {
+            readVideo(framebuffers[0], modelInput.width, modelInput.height, capturePixels, 1)
+            if (samples.trySend(Sample(capturePixels, generation, capturedAt, movieFrame)).isSuccess) {
+                inFlight = true
+                lastCapture = capturedAt
+            }
+        } catch (failure: RuntimeException) {
+            fail(failure)
+        }
+    }
+
+    private fun submitPicture(movieFrame: MovieMotion.Frame, now: Long, timestamp: Long): Boolean {
+        val map = currentMap?.takeIf { !presentation.flat && strength * confidence > .0002f }
+        if (map == null) {
             glUniform1i(inputUniform, 3)
         } else {
+            glUniform1i(edgeAwareUniform, if (presentation.synthesis == DepthSynthesis.EDGE_AWARE) 1 else 0)
             reprojectDepth(map, movieFrame, now)
             glUniform1f(strengthUniform, strength * confidence)
-            glUniform1i(edgeAwareUniform, if (presentation.synthesis == DepthSynthesis.EDGE_AWARE) 1 else 0)
             glUniform1i(inputUniform, 0)
         }
         glBindFramebuffer(GL_FRAMEBUFFER, 0)
@@ -375,12 +407,14 @@ internal class StereoVideoBridge(
         EGLExt.eglPresentationTimeANDROID(display, window, timestamp)
         check(EGL14.eglSwapBuffers(display, window)) { "Stereo output stopped accepting frames" }
         lastDrawnPresentation = presentation
+        return map != null
     }
 
     /** Reproject on the small depth grid once per decoder frame, before either eye samples it. */
     private fun reprojectDepth(map: DepthMap, movieFrame: MovieMotion.Frame, now: Long) {
-        val blend = ((now - map.uploadedAt) / 100f).coerceIn(0f, 1f)
-        val fading = fadingMap?.takeIf { blend < 1f }
+        val transition = if (presentation.synthesis == DepthSynthesis.SMOOTH) 52f else 34f
+        val blend = if (paused) 1f else ((now - map.uploadedAt) / transition).coerceIn(0f, 1f)
+        val fading = fadingMap?.takeIf { blend < 1f && depthFreshness(now - it.capturedAt, movieFrame.residual) > .6f }
         bindDepth(GL_TEXTURE1, map, movieFrame, depthOffsetUniform)
         bindMotion(GL_TEXTURE3, map, movieFrame, now)
         if (fading != null) {
@@ -413,10 +447,6 @@ internal class StereoVideoBridge(
             GL_RGBA, GL_UNSIGNED_BYTE, localMotion[slot].encode(frame, map.motion, now))
     }
 
-    private fun submit(sample: Sample) {
-        if (samples.trySend(sample).isSuccess) inFlight = sample
-    }
-
     private fun readVideo(framebuffer: Int, width: Int, height: Int, pixels: ByteBuffer, pass: Int) {
         glBindFramebuffer(GL_FRAMEBUFFER, framebuffer)
         glViewport(0, 0, width, height)
@@ -433,11 +463,6 @@ internal class StereoVideoBridge(
         glUniform2f(offsetUniform, frame.x - map.motion.x, frame.y - map.motion.y)
     }
 
-    private fun falloff(value: Float, minimum: Float, maximum: Float): Float {
-        val t = ((value - minimum) / (maximum - minimum)).coerceIn(0f, 1f)
-        return 1f - t * t * (3f - 2f * t)
-    }
-
     private fun uploadDepth(depth: ByteArray, sample: Sample) {
         val texture = if (currentMap?.texture == depthTextures[0]) depthTextures[1] else depthTextures[0]
         upload.clear()
@@ -447,6 +472,9 @@ internal class StereoVideoBridge(
         glBindTexture(GL_TEXTURE_2D, texture)
         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, DEPTH_SIZE, DEPTH_SIZE, GL_LUMINANCE, GL_UNSIGNED_BYTE, upload)
         check(glGetError() == GL_NO_ERROR) { "Could not upload the depth map" }
+        if (currentMap == null) {
+            confidence = .32f
+        }
         fadingMap = currentMap
         currentMap = DepthMap(texture, sample.capturedAt, sample.motion, SystemClock.uptimeMillis())
     }
@@ -518,11 +546,12 @@ internal class StereoVideoBridge(
             uniform float depthBlend;
             uniform mat4 textureTransform;
             uniform float strength;
+            uniform vec2 modelFit;
             uniform int modelInput;
             uniform int edgeAware;
             varying vec2 uv;
 
-            float disparity(sampler2D map, sampler2D motion, vec2 uv, vec2 offset) {
+            vec2 disparity(sampler2D map, sampler2D motion, vec2 uv, vec2 offset) {
                 vec3 match = texture2D(motion, uv).rgb;
                 vec2 correction = (match.rg * 255.0 - 128.0) / 127.0 *
                     vec2(${LocalDepthMotion.SEARCH}.0 / ${MovieMotion.WIDTH}.0,
@@ -530,7 +559,8 @@ internal class StereoVideoBridge(
                 vec2 shifted = uv - offset - correction;
                 vec2 edge = min(shifted, 1.0 - shifted);
                 float validity = smoothstep(0.0, 0.04, min(edge.x, edge.y));
-                return (texture2D(map, shifted).r - 0.42) * validity * match.b;
+                float trust = validity * match.b;
+                return vec2((texture2D(map, shifted).r - 0.42) * trust, trust);
             }
 
             float movieDepth(vec2 uv) {
@@ -541,12 +571,49 @@ internal class StereoVideoBridge(
                 return texture2D(movie, (textureTransform * vec4(uv, 0.0, 1.0)).xy).rgb;
             }
 
+            vec2 edgeAwareSource(vec2 eye, vec2 shift, float first, float second) {
+                vec2 a = eye + shift * first;
+                vec2 b = eye + shift * second;
+                float errorA = abs(first - second);
+                if (errorA < 0.045) return b;
+
+                // Select a covering surface by checking where each candidate actually projects.
+                float errorB = abs(movieDepth(b) - second);
+                if (errorB < 0.06) return b;
+                if (errorA < 0.09) return a;
+
+                // This destination may be disoccluded in one eye. Fill a narrow gap from
+                // the background side, or taper to the original pixel when neither fits.
+                float background = min(first, second);
+                vec2 backgroundSource = eye + shift * background;
+                vec2 neighbor = backgroundSource + sign(shift) * vec2(0.75 / ${DEPTH_SIZE}.0, 0.0);
+                float neighborDepth = movieDepth(neighbor);
+                float trust = 1.0 - smoothstep(0.07, 0.22, abs(neighborDepth - background));
+                return mix(eye, neighbor, trust);
+            }
+
             void main() {
                 vec2 source = uv;
                 if (modelInput == 4) {
-                    float current = disparity(depth, localMotion, uv, depthOffset);
-                    if (depthBlend < 1.0) current = mix(disparity(fadingDepth, fadingMotion, uv, fadingOffset), current, depthBlend);
-                    gl_FragColor = vec4(current + 0.42, 0.0, 0.0, 1.0);
+                    vec2 current = disparity(depth, localMotion, uv, depthOffset);
+                    if (depthBlend < 1.0) {
+                        vec2 old = disparity(fadingDepth, fadingMotion, uv, fadingOffset);
+                        float blend = depthBlend;
+                        if (edgeAware == 1) {
+                            // If the maps disagree at a moving edge, switch surfaces early.
+                            // Crossfading mismatched depths creates a false ramp in the gap.
+                            float disagreement = smoothstep(0.08, 0.22, abs(old.x - current.x)) * current.y;
+                            blend = mix(blend, smoothstep(0.0, 0.30, blend), disagreement);
+                        }
+                        current.x = mix(old.x, current.x, blend);
+                    }
+                    gl_FragColor = vec4(current.x + 0.42, 0.0, 0.0, 1.0);
+                    return;
+                }
+                if (modelInput == 1) {
+                    // Extend the border when fitting the image into the model tensor.
+                    vec2 fitted = clamp((uv - 0.5) / modelFit + 0.5, 0.0, 1.0);
+                    gl_FragColor = vec4(colorAt(fitted), 1.0);
                     return;
                 }
                 if (modelInput == 2) {
@@ -566,24 +633,23 @@ internal class StereoVideoBridge(
                         float first = movieDepth(eye);
                         float second = movieDepth(eye + vec2(-direction * first, 0.0));
                         vec2 shift = vec2(-direction, 0.0);
-                    source = eye + shift * mix(first, second, 0.55);
-                    if (edgeAware == 1 && abs(first - second) > 0.10) {
-                        // At a discontinuity, choose the source that reprojects closest to this
-                        // pixel. Attenuate stereo where neither source consistently covers it.
-                        vec2 firstSource = eye + shift * first;
-                        vec2 secondSource = eye + shift * second;
-                        float firstError = abs(second - first);
-                        float secondError = abs(movieDepth(secondSource) - second);
-                        vec2 nearMatch = firstError <= secondError ? firstSource : secondSource;
-                        float confidence = 1.0 - smoothstep(0.10, 0.38, min(firstError, secondError));
-                        float blend = smoothstep(0.10, 0.22, firstError);
-                        source = mix(source, mix(eye, nearMatch, confidence), blend);
-                    }
-                    source = clamp(source, 0.0, 1.0);
+                        source = edgeAware == 1
+                            ? edgeAwareSource(eye, shift, first, second)
+                            : eye + shift * mix(first, second, 0.55);
+                        source = clamp(source, 0.0, 1.0);
                     }
                 }
                 gl_FragColor = vec4(colorAt(source), 1.0);
             }
         """
     }
+}
+
+/** During fast motion, an old estimate is less useful than briefly reducing disparity. */
+internal fun depthFreshness(ageMs: Long, residual: Float): Float {
+    val motion = ((residual - 7f) / 21f).coerceIn(0f, 1f)
+    val fadeStart = 162f - 79f * motion
+    val fadeEnd = 255f - 97f * motion
+    val progress = ((ageMs - fadeStart) / (fadeEnd - fadeStart)).coerceIn(0f, 1f)
+    return 1f - progress * progress * (3f - 2f * progress)
 }

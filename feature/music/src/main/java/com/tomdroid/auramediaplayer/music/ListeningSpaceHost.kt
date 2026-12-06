@@ -129,7 +129,7 @@ internal fun ListeningSpaceHost(
             HiddenListeningControls(
                 panel.zoom,
                 onZoom = { if (!terrariums) listening.accept(ListeningIntent.Zoom(it)) },
-                onReveal = { listening.accept(ListeningIntent.RevealControls) },
+                onToggle = { listening.accept(ListeningIntent.ToggleControls) },
             )
         } else content(inSpace, sceneReady)
     }

@@ -12,6 +12,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.xr.runtime.math.IntSize2d
 import androidx.xr.scenecore.SurfaceEntity
+import com.tomdroid.auramediaplayer.cinema.DepthModel
 import com.tomdroid.auramediaplayer.cinema.DepthSynthesis
 import com.tomdroid.auramediaplayer.cinema.SpatialScreen
 import com.tomdroid.auramediaplayer.playback.LocalPlayback
@@ -31,6 +32,8 @@ internal fun DepthVideoOutput(
     strength: Float,
     compareIn2d: Boolean,
     synthesis: DepthSynthesis,
+    model: DepthModel,
+    retry: Int = 0,
     onStatus: (DepthVideoStatus) -> Unit,
 ) {
     val context = LocalContext.current
@@ -44,11 +47,13 @@ internal fun DepthVideoOutput(
     LaunchedEffect(bridge, compareIn2d, synthesis, playback.playing) {
         bridge?.setPresentation(compareIn2d, paused = !playback.playing, synthesis = synthesis)
     }
-    LaunchedEffect(bridge, strength) { bridge?.setStrength(strength * .03f) }
+    LaunchedEffect(bridge, strength, playback.playing) {
+        bridge?.setStrength(strength * .03f, paused = !playback.playing)
+    }
     LaunchedEffect(bridge, playback.audioRevision) { bridge?.resetDepth() }
 
     // For ordinary playback the aspect is handled by the existing movie surface.
-    LaunchedEffect(screen, generated, aspect.takeIf { generated }) {
+    LaunchedEffect(screen, generated, aspect.takeIf { generated }, model.takeIf { generated }, retry) {
         val target = screen ?: return@LaunchedEffect
         val direct = target.surface
         playback.cinemaOutput(direct, attached = true)
@@ -66,11 +71,11 @@ internal fun DepthVideoOutput(
             if (!generated) awaitCancellation()
             coroutineScope {
                 val ratio = aspect.coerceIn(.25f, 4f)
-                val height = minOf(720, (1280 / ratio).roundToInt())
+                val height = minOf(900, (1600 / ratio).roundToInt())
                 val eyeWidth = (height * ratio).roundToInt()
                 val width = eyeWidth * 2
                 val output = target.createGeneratedVideo(IntSize2d(width, height)).also { node = it }
-                val renderer = StereoVideoBridge(context, this, output.getSurface(), width, height)
+                val renderer = StereoVideoBridge(context, this, output.getSurface(), width, height, model)
                 try {
                     renderer.setStrength(latestStrength * .03f)
                     val input = renderer.start().also { decoderSurface = it }

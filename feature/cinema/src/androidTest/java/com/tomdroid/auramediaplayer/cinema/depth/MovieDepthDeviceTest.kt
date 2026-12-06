@@ -10,6 +10,7 @@ import android.os.SystemClock
 import java.io.File
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.tomdroid.auramediaplayer.cinema.DepthModel
 import java.nio.ByteBuffer
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
@@ -23,25 +24,35 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class MovieDepthDeviceTest {
     @Test
-    fun bundledModelProducesNonuniformDepthOnTheDevice() {
+    fun zipDepthProducesNonuniformDepthOnTheDevice() = assertModelProducesDepth(DepthModel.ZIP_DEPTH, "ZipDepth")
+
+    @Test
+    fun fastZipDepthProducesNonuniformDepthOnTheDevice() = assertModelProducesDepth(DepthModel.ZIP_DEPTH_FAST, "ZipDepth Fast")
+
+    @Test
+    fun midasProducesNonuniformDepthOnTheDevice() = assertModelProducesDepth(DepthModel.MIDAS, "MiDaS")
+
+    private fun assertModelProducesDepth(choice: DepthModel, label: String) {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val pixels = ByteBuffer.allocateDirect(DEPTH_SIZE * DEPTH_SIZE * 4)
-        for (y in 0 until DEPTH_SIZE) {
-            for (x in 0 until DEPTH_SIZE) {
-                val roadWidth = (DEPTH_SIZE - y) / 2
-                val pillar = x in 34..68 && y in 24..200
-                val road = kotlin.math.abs(x - 128) < roadWidth && y < 128
-                val color = when {
-                    pillar -> intArrayOf(178, 65, 30)
-                    road -> intArrayOf(58, 65, 70)
-                    y > 128 -> intArrayOf(110, 145, 191)
-                    else -> intArrayOf(55, 102, 43)
+        MovieDepthEstimator.open(context, choice).use { model ->
+            assertEquals(label, model.name)
+            val (width, height) = model.input
+            val pixels = ByteBuffer.allocateDirect(width * height * 4)
+            for (y in 0 until height) {
+                for (x in 0 until width) {
+                    val roadWidth = (height - y) / 2
+                    val pillar = x in width / 8..width / 4 && y in height / 10..height * 4 / 5
+                    val road = kotlin.math.abs(x - width / 2) < roadWidth && y < height / 2
+                    val color = when {
+                        pillar -> intArrayOf(178, 65, 30)
+                        road -> intArrayOf(58, 65, 70)
+                        y > height / 2 -> intArrayOf(110, 145, 191)
+                        else -> intArrayOf(55, 102, 43)
+                    }
+                    color.forEach { pixels.put(it.toByte()) }
+                    pixels.put(255.toByte())
                 }
-                color.forEach { pixels.put(it.toByte()) }
-                pixels.put(255.toByte())
             }
-        }
-        MovieDepthEstimator(context).use { model ->
             val depth = checkNotNull(model.estimate(pixels))
             assertEquals(DEPTH_SIZE * DEPTH_SIZE, depth.size)
             assertTrue("The model should distinguish more than a few depth levels", depth.toSet().size > 16)

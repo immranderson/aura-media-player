@@ -6,6 +6,8 @@ uniform float prism;
 uniform shader waveform;
 uniform float waveOrigin;
 uniform float waveSamplesPerMeter;
+uniform float4 liveAudio;
+uniform float3 waveContour;
 
 const float TAU = 6.2831853;
 
@@ -47,6 +49,38 @@ half3 tiles(float angle, float depth) {
     float bevel = filament(diagonal,.028);
     return stone * (.20 + .31 * seed + .16 * half(smoothstep(.95,1.05,cell.x + cell.y))) * half(.60 + light)
          + edgeLight * half((wire + .69 * bevel) * (.42 + light));
+}
+
+float crispStroke(float gap, float antialias) {
+    return 1.0 - smoothstep(.005, .005 + antialias, abs(gap));
+}
+
+// The envelope travels down the tunnel. Each ribbon also oscillates in place,
+// with its phase continuous across frames and its harmonics driven by live PCM.
+half3 animatedHelixWave(float angle, float distance, float fog) {
+    if (distance < -6.7 || distance > 22.3) return half3(0.0);
+    float3 history = float3(waveform.eval(float2(waveOrigin + distance * waveSamplesPerMeter, .5)).rgb);
+    float beat = smoothstep(.02,.48, liveAudio.z*.50 + liveAudio.w*.47 + liveAudio.y*.25);
+    float body = clamp(history.b*.72 + liveAudio.x*.62, 0.0, 1.0);
+    float phase = distance*.92 - time*4.1;
+    float travel = angle*3.0 - distance*.038 - time*.065;
+    float bend = (.055 + beat*.23 + waveContour.x*.21) * sin(phase)
+               + (.012 + waveContour.y*.12) * sin(phase*2.0 + time*1.8)
+               + waveContour.z*.08 * sin(phase*3.0 - time*.7);
+    float ribbon = fract(travel - bend*(.50 + .50*body) + .5) - .5;
+    float upper = .015 + .16*history.r + .063*beat*sin(phase+.75);
+    float lower = .015 + .16*history.g + .055*beat*sin(phase-1.8);
+    float top = ribbon - upper;
+    float bottom = ribbon + lower;
+    float aa = clamp((5.5 + abs(distance)*1.35) / size.y, .006, .028);
+    float energy = smoothstep(.008,.25, body + beat*.21);
+    float range = smoothstep(-6.7,-4.1,distance) * (1.0-smoothstep(16.5,22.3,distance));
+    float core = crispStroke(top, aa);
+    float counterpart = crispStroke(bottom, aa);
+    float light = (.52 + beat*.48) * (.75 + .25*fog);
+    float halo = exp(-abs(top)*50.0) * .15;
+    return (half3(.12,.77,1.0) * half(core + halo)
+        + half3(1.0,.56,.18) * half(counterpart*.78)) * half(energy*range*light);
 }
 
 // The waveform is ink on the cylinder. Signed PCM peaks form the two edges, and its energy colors the fill.
@@ -92,7 +126,8 @@ half4 main(float2 pixel) {
     half3 wall = prism > .5 ? tiles(angle, depth) : helix(angle, depth);
     half farWall = half(1.0-smoothstep(18.0,34.0,abs(hit)));
     half3 dusk = half3(.015,.020,.042);
-    half3 color = mix(dusk, mix(dusk,wall,farWall) + surfaceWave(angle,hit,fog), half(fog));
+    half3 wave = prism > .5 ? surfaceWave(angle,hit,fog) : animatedHelixWave(angle,hit,fog);
+    half3 color = mix(dusk, mix(dusk,wall,farWall) + wave, half(fog));
     half3 light = 1.0 - exp(-color * 1.45);
     return half4(mix(light, sqrt(light), .27), 1.0);
 }

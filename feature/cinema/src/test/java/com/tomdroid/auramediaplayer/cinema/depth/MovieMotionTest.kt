@@ -52,6 +52,15 @@ class MovieMotionTest {
     }
 
     @Test
+    fun fastMotionRetiresStaleDepthBeforeSteadyShotsDo() {
+        assertEquals(1f, depthFreshness(65, residual = 28f), 0f)
+        assertTrue(depthFreshness(125, residual = 28f) < .45f)
+        assertEquals(0f, depthFreshness(165, residual = 28f), 0f)
+        assertEquals(1f, depthFreshness(125, residual = 4f), 0f)
+        assertEquals(0f, depthFreshness(260, residual = 4f), 0f)
+    }
+
+    @Test
     fun alignsAMovingSubjectWithoutShiftingTheStaticBackground() {
         val motion = MovieMotion()
         val original = scene(5)
@@ -74,12 +83,12 @@ class MovieMotionTest {
     @Test
     fun inverseDepthScaleEasesWithinAShotAndResetsAtACut() {
         val normalization = DepthNormalization()
-        val start = normalization.update(25, 105, shot = 1, time = 0)
+        val start = normalization.update(25f, 105f, shot = 1, time = 0)
         assertEquals(25f, start.low, 0f)
-        val eased = normalization.update(50, 185, shot = 1, time = 100)
+        val eased = normalization.update(50f, 185f, shot = 1, time = 100)
         assertTrue(eased.low in 25f..35f)
         assertTrue(eased.scale < start.scale)
-        val newShot = normalization.update(50, 185, shot = 2, time = 116)
+        val newShot = normalization.update(50f, 185f, shot = 2, time = 116)
         assertEquals(50f, newShot.low, 0f)
         assertEquals(255f / 135f, newShot.scale, .001f)
     }

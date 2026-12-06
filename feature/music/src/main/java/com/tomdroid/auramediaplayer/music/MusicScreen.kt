@@ -25,7 +25,10 @@ internal fun MusicScreen(
 ) {
     val panel = listening.presentation
     val library = panel.page == MusicPage.PLAYLISTS
-    Surface(Modifier.fillMaxSize()) {
+    val backgroundGesture = if (inSpace) {
+        Modifier.listeningPanelGesture(onToggle = { onListening(ListeningIntent.ToggleControls) })
+    } else Modifier
+    Surface(Modifier.fillMaxSize().then(backgroundGesture)) {
         Column(Modifier.safeDrawingPadding().fillMaxSize().padding(horizontal = 20.dp, vertical = 8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Music", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
@@ -59,8 +62,8 @@ internal fun MusicScreen(
                     }
                 }
                 if (inSpace) Text(
-                    if (visual == ListeningScene.GARDEN) "Pinch and drag a terrarium to place it. Tap a terrarium or press Back for controls."
-                    else "Pinch and drag up or down to zoom. Pinch in front of you or press Back for controls.",
+                    if (visual == ListeningScene.GARDEN) "Pinch and drag a terrarium to place it. Pinch the panel background to hide or show controls."
+                    else "Pinch the panel background to hide or show controls. Pinch and drag up or down to zoom when hidden.",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 if (panel.spaceUnavailable) Text("Surround rendering is unavailable. The visualizer is playing in the window.")

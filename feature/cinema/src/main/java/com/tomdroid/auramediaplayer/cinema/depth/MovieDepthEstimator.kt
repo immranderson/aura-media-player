@@ -1,58 +1,69 @@
 package com.tomdroid.auramediaplayer.cinema.depth
 
 import android.content.Context
+import android.util.Log
+import com.tomdroid.auramediaplayer.cinema.DepthModel
 import java.io.FileInputStream
 import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.nio.channels.FileChannel
+import java.util.Arrays
+import kotlin.math.exp
 import kotlin.math.roundToInt
 import org.tensorflow.lite.DataType
 import org.tensorflow.lite.Interpreter
 
 internal const val DEPTH_SIZE = 256
-private const val PIXELS = DEPTH_SIZE * DEPTH_SIZE
-private const val MODEL = "depth/midas-v2-small-w8a8.tflite"
+
+internal data class DepthInput(val width: Int, val height: Int) {
+    data class Fit(val x: Float, val y: Float)
+
+    fun fit(aspect: Float): Fit {
+        val relative = aspect / (width.toFloat() / height)
+        return Fit(relative.coerceAtMost(1f), (1f / relative).coerceAtMost(1f))
+    }
+}
 
 /** Relative inverse depth. Higher samples are nearer, with no assumed distance in meters. */
-internal class MovieDepthEstimator(context: Context) : AutoCloseable {
-    private val model = context.assets.openFd(MODEL).use { asset ->
-        FileInputStream(asset.fileDescriptor).channel.use { channel ->
-            channel.map(FileChannel.MapMode.READ_ONLY, asset.startOffset, asset.declaredLength)
-        }
+internal class MovieDepthEstimator private constructor(
+    private val model: Model,
+    private val interpreter: Interpreter,
+) : AutoCloseable {
+    private enum class Model(val label: String, val asset: String, val input: DepthInput, val type: DataType) {
+        ZIP_DEPTH("ZipDepth", "depth/zipdepth-320x192-fp16.tflite", DepthInput(320, 192), DataType.FLOAT32),
+        ZIP_DEPTH_FAST("ZipDepth Fast", "depth/zipdepth-320x192-int8.tflite", DepthInput(320, 192), DataType.FLOAT32),
+        MIDAS("MiDaS", "depth/midas-v2-small-w8a8.tflite", DepthInput(256, 256), DataType.UINT8),
     }
-    private val interpreter = Interpreter(model, Interpreter.Options().setNumThreads(2))
-    private val rgb = ByteBuffer.allocateDirect(PIXELS * 3)
-    private val depth = ByteBuffer.allocateDirect(PIXELS)
-    private val histogram = IntArray(256)
+
+    val name get() = model.label
+    val input get() = model.input
+    private val pixels = input.width * input.height
+    private val isFloat = model.type == DataType.FLOAT32
+    private val rgb = buffer(interpreter.getInputTensor(0).numBytes())
+    private val depth = buffer(interpreter.getOutputTensor(0).numBytes())
+    private val distribution = FloatArray((input.width + 1) / 2 * ((input.height + 1) / 2))
     private val normalization = DepthNormalization()
-    private val channelValues: ByteArray
-
-    init {
-        try {
-            val input = interpreter.getInputTensor(0)
-            val output = interpreter.getOutputTensor(0)
-            check(input.dataType() == DataType.UINT8 && input.shape().contentEquals(intArrayOf(1, DEPTH_SIZE, DEPTH_SIZE, 3)))
-            check(output.dataType() == DataType.UINT8 && output.numBytes() == PIXELS)
-            val quantization = input.quantizationParams()
-            channelValues = ByteArray(256) { value ->
-                (quantization.zeroPoint + (value / (255f * quantization.scale)).roundToInt())
-                    .coerceIn(0, 255).toByte()
-            }
-        } catch (failure: RuntimeException) {
-            interpreter.close()
-            throw failure
+    private val quantizedValues = if (isFloat) null else interpreter.getInputTensor(0).quantizationParams().let { params ->
+        ByteArray(256) { value ->
+            (params.zeroPoint + (value / (255f * params.scale)).roundToInt()).coerceIn(0, 255).toByte()
         }
     }
 
-    fun estimate(rgba: ByteBuffer, shot: Int = 0, capturedAt: Long = 0): ByteArray? {
+    fun estimate(
+        rgba: ByteBuffer,
+        shot: Int = 0,
+        capturedAt: Long = 0,
+        fit: DepthInput.Fit = DepthInput.Fit(1f, 1f),
+    ): ByteArray? {
         rgb.clear()
-        // GL rows start at the bottom. MiDaS expects upright RGB in [0, 1], quantized
-        // with the tensor's own scale and zero point.
-        for (row in DEPTH_SIZE - 1 downTo 0) {
-            var offset = row * DEPTH_SIZE * 4
-            repeat(DEPTH_SIZE) {
-                rgb.put(channelValues[rgba.get(offset).toInt() and 255])
-                rgb.put(channelValues[rgba.get(offset + 1).toInt() and 255])
-                rgb.put(channelValues[rgba.get(offset + 2).toInt() and 255])
+        // GL rows start at the bottom. Both models expect upright RGB in [0, 1].
+        for (row in input.height - 1 downTo 0) {
+            var offset = row * input.width * 4
+            repeat(input.width) {
+                repeat(3) { channel ->
+                    val value = rgba.get(offset + channel).toInt() and 255
+                    if (quantizedValues == null) rgb.putFloat(value / 255f) else rgb.put(quantizedValues[value])
+                }
                 offset += 4
             }
         }
@@ -60,37 +71,84 @@ internal class MovieDepthEstimator(context: Context) : AutoCloseable {
         depth.clear()
         interpreter.run(rgb, depth)
 
-        histogram.fill(0)
-        for (i in 0 until PIXELS step 4) histogram[depth.get(i).toInt() and 255]++
-        val low = percentile(PIXELS / 4 * 5 / 100)
-        val high = percentile(PIXELS / 4 * 95 / 100)
-        if (high - low < 4) return null
+        val columns = (input.width * fit.x).roundToInt().coerceIn(1, input.width)
+        val rows = (input.height * fit.y).roundToInt().coerceIn(1, input.height)
+        val left = (input.width - columns) / 2
+        val top = (input.height - rows) / 2
+        var count = 0
+        for (y in top until top + rows step 2) {
+            for (x in left until left + columns step 2) {
+                val value = inverseDepth(y * input.width + x)
+                if (value.isFinite()) distribution[count++] = value
+            }
+        }
+        if (count < 16) return null
+        Arrays.sort(distribution, 0, count)
+        val low = distribution[(count - 1) * 5 / 100]
+        val high = distribution[(count - 1) * 95 / 100]
+        if (high - low < if (isFloat) .0001f else 4f) return null
 
         val range = normalization.update(low, high, shot, capturedAt)
-        val normalized = ByteArray(PIXELS)
+        val normalized = ByteArray(DEPTH_SIZE * DEPTH_SIZE)
         for (y in 0 until DEPTH_SIZE) {
-            val source = (DEPTH_SIZE - 1 - y) * DEPTH_SIZE
+            val sourceRow = top + ((DEPTH_SIZE - 1 - y) * rows + rows / 2) / DEPTH_SIZE
             for (x in 0 until DEPTH_SIZE) {
-                val raw = depth.get(source + x).toInt() and 255
-                normalized[y * DEPTH_SIZE + x] = ((raw - range.low) * range.scale).toInt().coerceIn(0, 255).toByte()
+                val sourceColumn = left + (x * columns + columns / 2) / DEPTH_SIZE
+                val raw = inverseDepth(sourceRow * input.width + sourceColumn)
+                val value = if (raw.isFinite()) ((raw - range.low) * range.scale).toInt().coerceIn(0, 255) else 107
+                normalized[y * DEPTH_SIZE + x] = value.toByte()
             }
         }
         return normalized
     }
 
-    private fun percentile(rank: Int): Int {
-        var count = 0
-        for (value in histogram.indices) {
-            count += histogram[value]
-            if (count > rank) return value
-        }
-        return histogram.lastIndex
-    }
+    private fun inverseDepth(index: Int): Float =
+        if (isFloat) depth.getFloat(index * Float.SIZE_BYTES) else (depth.get(index).toInt() and 255).toFloat()
 
     override fun close() = interpreter.close()
+
+    companion object {
+        fun open(context: Context, choice: DepthModel = DepthModel.ZIP_DEPTH): MovieDepthEstimator {
+            val model = when (choice) {
+                DepthModel.ZIP_DEPTH -> Model.ZIP_DEPTH
+                DepthModel.ZIP_DEPTH_FAST -> Model.ZIP_DEPTH_FAST
+                DepthModel.MIDAS -> Model.MIDAS
+            }
+            if (model == Model.MIDAS) return open(context, model)
+            return try {
+                open(context, model)
+            } catch (failure: Exception) {
+                Log.w("CinemaDepth", "Using MiDaS because ${model.label} could not initialize", failure)
+                open(context, Model.MIDAS)
+            }
+        }
+
+        private fun open(context: Context, model: Model): MovieDepthEstimator {
+            val weights = context.assets.openFd(model.asset).use { asset ->
+                FileInputStream(asset.fileDescriptor).channel.use { channel ->
+                    channel.map(FileChannel.MapMode.READ_ONLY, asset.startOffset, asset.declaredLength)
+                }
+            }
+            val interpreter = Interpreter(weights, Interpreter.Options().setNumThreads(2))
+            try {
+                val input = interpreter.getInputTensor(0)
+                val output = interpreter.getOutputTensor(0)
+                val (width, height) = model.input
+                val sampleBytes = if (model.type == DataType.FLOAT32) Float.SIZE_BYTES else 1
+                check(input.dataType() == model.type && input.shape().contentEquals(intArrayOf(1, height, width, 3)))
+                check(output.dataType() == model.type && output.numBytes() == width * height * sampleBytes)
+                return MovieDepthEstimator(model, interpreter)
+            } catch (failure: RuntimeException) {
+                interpreter.close()
+                throw failure
+            }
+        }
+
+        private fun buffer(bytes: Int): ByteBuffer = ByteBuffer.allocateDirect(bytes).order(ByteOrder.nativeOrder())
+    }
 }
 
-/** Stabilizes the inverse-depth scale within each shot so a changing histogram cannot pump the entire picture. */
+/** Stabilizes the inverse-depth scale within each shot so a changing histogram cannot pump the picture. */
 internal class DepthNormalization {
     internal data class Range(val low: Float, val scale: Float)
     private var scene: Int? = null
@@ -98,15 +156,15 @@ internal class DepthNormalization {
     private var span = 0f
     private var previous = 0L
 
-    fun update(minimum: Int, maximum: Int, shot: Int, time: Long): Range {
-        val width = (maximum - minimum).coerceAtLeast(4)
+    fun update(minimum: Float, maximum: Float, shot: Int, time: Long): Range {
+        val width = maximum - minimum
         if (scene != shot) {
             scene = shot
-            low = minimum.toFloat()
-            span = width.toFloat()
+            low = minimum
+            span = width
         } else {
             val elapsed = (time - previous).coerceIn(0L, 350L)
-            val alpha = (1f - kotlin.math.exp(-elapsed / 520f)).coerceAtLeast(.12f)
+            val alpha = (1f - exp(-elapsed / 520f)).coerceAtLeast(.12f)
             low += (minimum - low) * alpha
             span += (width - span) * alpha
         }

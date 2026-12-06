@@ -25,4 +25,19 @@ class CinemaPresetTest {
         val initial = CinemaPresetState(listOf(first, second))
         assertEquals(initial, reducePresets(initial, CinemaPresetIntent.Update(second.copy(name = " weekend "))))
     }
+
+    @Test
+    fun fourSavedSetupsCanUseThreeQuickSlotsAndAnIndependentDefault() {
+        val presets = (1..4).map { CinemaPreset("Setup $it", CinemaShape(1f, 30 * it, 0)) }
+        val saved = presets.fold(CinemaPresetState(emptyList())) { state, preset ->
+            reducePresets(state, CinemaPresetIntent.Save(preset))
+        }
+        assertEquals(presets, saved.presets)
+        assertEquals(presets.take(3), saved.quickPresets)
+        val default = reducePresets(saved, CinemaPresetIntent.SetDefault(presets.last().id))
+        val unpinned = reducePresets(default, CinemaPresetIntent.ToggleQuick(presets.first().id))
+        val repinned = reducePresets(unpinned, CinemaPresetIntent.ToggleQuick(presets.last().id))
+        assertEquals(presets.drop(1), repinned.quickPresets)
+        assertEquals(presets.last(), repinned.defaultPreset)
+    }
 }

@@ -42,12 +42,17 @@ class CinemaViewModel @Inject internal constructor(
                     is CinemaSetting -> movies.saveInteraction(next.interaction)
                     is CinemaMessage.Intent.SetAudio -> movies.saveAudioMode(uri, next.configuration.audio)
                     is CinemaMessage.Intent.SetDepth -> movies.saveGeneratedDepth(uri, next.configuration.generatedDepth)
+                    is CinemaMessage.Intent.SetDepthStrength -> movies.saveDepthStrength(uri, next.configuration.depthStrength)
+                    is CinemaMessage.Intent.ToggleToolbarDepth -> if (current.configuration.generatedDepth != next.configuration.generatedDepth) {
+                        movies.saveGeneratedDepth(uri, next.configuration.generatedDepth)
+                    }
                     is CinemaMessage.Intent.SelectDepthSynthesis -> movies.saveDepthSynthesis(uri, next.configuration.depthSynthesis)
+                    is CinemaMessage.Intent.SelectDepthModel -> movies.saveDepthModel(uri, next.configuration.depthModel)
                     is CinemaMessage.Event.PlacementCommitted -> if (uri != null) {
                         movies.savePlacement(uri, checkNotNull(next.configuration.placement))
                     }
                     is CinemaMessage.Event.LayoutApplied -> if (uri != null) {
-                        movies.saveLayout(uri, message.placement, next.configuration.audio, next.interaction.follow)
+                        movies.saveLayout(uri, message.placement, next.configuration.audio, next.interaction.follow, message.depth)
                     }
                     else -> Unit
                 }

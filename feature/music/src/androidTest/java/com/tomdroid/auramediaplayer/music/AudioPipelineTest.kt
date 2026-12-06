@@ -92,10 +92,15 @@ class AudioPipelineTest {
             try {
                 renderer.setSurface(target.surface)
                 renderer.setContentRoot(root)
-                suspend fun render(audio: AudioFrame, rhythm: RhythmFrame, scene: ListeningScene = ListeningScene.HELIX): IntArray {
+                suspend fun render(
+                    audio: AudioFrame,
+                    rhythm: RhythmFrame,
+                    scene: ListeningScene = ListeningScene.HELIX,
+                    time: Long = 1800L,
+                ): IntArray {
                     val canvas = root.beginRecording()
                     try {
-                        painter.draw(canvas, 1800L, audio, true, scene, rhythm = rhythm)
+                        painter.draw(canvas, time, audio, true, scene, rhythm = rhythm)
                     } finally {
                         root.endRecording()
                     }
@@ -128,6 +133,15 @@ class AudioPipelineTest {
                 assertTrue("changed waveform pixels: $moved", moved > 850)
                 val center = size * size + size
                 assertEquals(quiet[center], loud[center])
+                val quietLater = render(AudioFrame.Quiet, RhythmFrame.Quiet, time = 2030L)
+                val loudLater = render(frame, chart, time = 2030L)
+                val animated = loud.indices.count { i ->
+                    val before = Color.blue(loud[i]) - Color.blue(quiet[i])
+                    val after = Color.blue(loudLater[i]) - Color.blue(quietLater[i])
+                    kotlin.math.abs(after - before) > 25
+                }
+                assertTrue("The same waveform snapshot should deform over time: $animated pixels", animated > 500)
+                assertEquals(quietLater[center], loudLater[center])
                 val transient = (0L..2600L step 20L).map { time ->
                     val peak = listOf(420L, 850L, 1290L, 1860L, 2350L).maxOf { beat ->
                         (1f - kotlin.math.abs(beat - time) / 190f).coerceIn(0f, 1f)

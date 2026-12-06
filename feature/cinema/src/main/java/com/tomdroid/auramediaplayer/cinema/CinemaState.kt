@@ -10,20 +10,33 @@ internal data class CinemaPlacement(
 )
 
 internal enum class DepthSynthesis { SMOOTH, EDGE_AWARE }
+internal enum class DepthModel { ZIP_DEPTH, ZIP_DEPTH_FAST, MIDAS }
+
+internal const val DEFAULT_DEPTH_STRENGTH = .35f
+
+internal data class CinemaPresetDepth(
+    val enabled: Boolean,
+    val strength: Float,
+    val synthesis: DepthSynthesis,
+    val model: DepthModel = DepthModel.ZIP_DEPTH,
+)
 
 internal data class CinemaConfiguration(
     val placement: CinemaPlacement? = null,
     val audio: CinemaAudioMode = CinemaAudioMode.DEVICE,
     val generatedDepth: Boolean = false,
-    val depthSynthesis: DepthSynthesis = DepthSynthesis.SMOOTH,
-)
+    val depthSynthesis: DepthSynthesis = DepthSynthesis.EDGE_AWARE,
+    val depthStrength: Float = DEFAULT_DEPTH_STRENGTH,
+    val depthModel: DepthModel = DepthModel.ZIP_DEPTH,
+) {
+    val presetDepth get() = CinemaPresetDepth(generatedDepth, depthStrength, depthSynthesis, depthModel)
+}
 
 internal data class CinemaInteraction(
     val pinchOnly: Boolean = false,
     val follow: Boolean = false,
     val palmEnabled: Boolean = false,
     val holdMillis: Int = 1000,
-    val depthStrength: Float = .6f,
 )
 
 internal sealed interface CinemaSetting : CinemaMessage.Intent {
@@ -31,7 +44,6 @@ internal sealed interface CinemaSetting : CinemaMessage.Intent {
     data class Follow(val enabled: Boolean) : CinemaSetting
     data class PalmShortcut(val enabled: Boolean) : CinemaSetting
     data class PalmHold(val millis: Int) : CinemaSetting
-    data class DepthStrength(val strength: Float) : CinemaSetting
 }
 
 internal sealed interface CinemaPanel {
@@ -51,6 +63,7 @@ internal data class CinemaState(
     val awaitingCenter: Boolean = false,
     val compareIn2d: Boolean = false,
     val clearView: CinemaClearView = CinemaClearView.Visible,
+    val depthRetry: Int = 0,
     val audioStatus: SpeakerStatus = SpeakerStatus.OFF,
 )
 
@@ -66,8 +79,11 @@ internal sealed interface CinemaMessage {
         data class ShowPanel(val panel: CinemaPanel) : Intent
         data class SetAudio(val movie: CinemaMovie, val mode: CinemaAudioMode) : Intent
         data class SetDepth(val movie: CinemaMovie, val enabled: Boolean) : Intent
+        data class SetDepthStrength(val movie: CinemaMovie, val strength: Float) : Intent
+        data class ToggleToolbarDepth(val movie: CinemaMovie, val retryFailed: Boolean = false) : Intent
         data class ToggleDepthComparison(val movie: CinemaMovie) : Intent
         data class SelectDepthSynthesis(val movie: CinemaMovie, val synthesis: DepthSynthesis) : Intent
+        data class SelectDepthModel(val movie: CinemaMovie, val model: DepthModel) : Intent
         data class ToggleClearView(val movie: CinemaMovie?, val resumePlayback: Boolean) : Intent
         data object BeginCenter : Intent
         data object CancelCenter : Intent
@@ -79,7 +95,12 @@ internal sealed interface CinemaMessage {
         data class Restored(val movie: CinemaMovie?, val configuration: CinemaConfiguration) : Event
         data class PlacementCommitted(val movie: CinemaMovie, val placement: CinemaPlacement) : Event
         data class AudioChanged(val movie: CinemaMovie, val mode: CinemaAudioMode, val status: SpeakerStatus) : Event
-        data class LayoutApplied(val movie: CinemaMovie, val placement: CinemaPlacement, val audio: CinemaAudioMode?) : Event
+        data class LayoutApplied(
+            val movie: CinemaMovie,
+            val placement: CinemaPlacement,
+            val audio: CinemaAudioMode?,
+            val depth: CinemaPresetDepth? = null,
+        ) : Event
         data object OverlayDismissed : Event
         data object SceneDetached : Event
         data object CenterConfirmed : Event
@@ -94,7 +115,6 @@ internal fun reduceCinema(state: CinemaState, message: CinemaMessage): CinemaSta
             is CinemaSetting.Follow -> copy(follow = message.enabled)
             is CinemaSetting.PalmShortcut -> copy(palmEnabled = message.enabled)
             is CinemaSetting.PalmHold -> copy(holdMillis = message.millis.coerceIn(500, 3000))
-            is CinemaSetting.DepthStrength -> copy(depthStrength = message.strength.coerceIn(.1f, 1f))
         }
     })
     is CinemaMessage.Intent.SetAudio -> if (state.movie == message.movie && state.configuration.audio != message.mode) {
@@ -103,8 +123,22 @@ internal fun reduceCinema(state: CinemaState, message: CinemaMessage): CinemaSta
     is CinemaMessage.Intent.SetDepth -> if (state.movie == message.movie) {
         state.copy(configuration = state.configuration.copy(generatedDepth = message.enabled), compareIn2d = false)
     } else state
+    is CinemaMessage.Intent.SetDepthStrength -> if (state.movie == message.movie && message.strength.isFinite()) {
+        state.copy(configuration = state.configuration.copy(depthStrength = message.strength.coerceIn(.1f, 1f)))
+    } else state
+    is CinemaMessage.Intent.ToggleToolbarDepth -> when {
+        state.movie != message.movie -> state
+        !state.configuration.generatedDepth -> state.copy(
+            configuration = state.configuration.copy(generatedDepth = true), compareIn2d = false,
+        )
+        message.retryFailed -> state.copy(compareIn2d = false, depthRetry = state.depthRetry + 1)
+        else -> state.copy(compareIn2d = !state.compareIn2d)
+    }
     is CinemaMessage.Intent.SelectDepthSynthesis -> if (state.movie == message.movie) {
         state.copy(configuration = state.configuration.copy(depthSynthesis = message.synthesis))
+    } else state
+    is CinemaMessage.Intent.SelectDepthModel -> if (state.movie == message.movie && state.configuration.depthModel != message.model) {
+        state.copy(configuration = state.configuration.copy(depthModel = message.model))
     } else state
     is CinemaMessage.Intent.ToggleDepthComparison -> if (state.movie == message.movie && state.configuration.generatedDepth) {
         state.copy(compareIn2d = !state.compareIn2d)
@@ -127,6 +161,7 @@ internal fun reduceCinema(state: CinemaState, message: CinemaMessage): CinemaSta
         panel = CinemaPanel.Toolbar,
         awaitingCenter = false,
         compareIn2d = false,
+        depthRetry = 0,
         clearView = CinemaClearView.Visible,
         audioStatus = SpeakerStatus.OFF,
     )
@@ -137,7 +172,15 @@ internal fun reduceCinema(state: CinemaState, message: CinemaMessage): CinemaSta
     is CinemaMessage.Event.LayoutApplied -> if (state.movie == message.movie) {
         val audio = message.audio ?: state.configuration.audio
         state.copy(
-            configuration = state.configuration.copy(placement = message.placement, audio = audio),
+            configuration = state.configuration.copy(
+                placement = message.placement,
+                audio = audio,
+                generatedDepth = message.depth?.enabled ?: state.configuration.generatedDepth,
+                depthSynthesis = message.depth?.synthesis ?: state.configuration.depthSynthesis,
+                depthStrength = message.depth?.strength ?: state.configuration.depthStrength,
+                depthModel = message.depth?.model ?: state.configuration.depthModel,
+            ),
+            compareIn2d = state.compareIn2d && message.depth == null,
             audioStatus = if (audio == state.configuration.audio) state.audioStatus else SpeakerStatus.OFF,
             interaction = state.interaction.copy(follow = false),
         )

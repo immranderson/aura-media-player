@@ -18,41 +18,56 @@ import androidx.xr.runtime.math.Vector3
 import kotlin.math.abs
 
 @Composable
-internal fun HiddenListeningControls(zoom: Float, onZoom: (Float) -> Unit, onReveal: () -> Unit) {
-    val initialZoom by rememberUpdatedState(zoom)
-    val updateZoom by rememberUpdatedState(onZoom)
-    val reveal by rememberUpdatedState(onReveal)
+internal fun HiddenListeningControls(zoom: Float, onZoom: (Float) -> Unit, onToggle: () -> Unit) {
     Box(Modifier.fillMaxSize()
         .semantics {
             contentDescription = "Show listening controls"
             onClick {
-                reveal()
+                onToggle()
                 true
             }
         }
-        .pointerInput(Unit) {
-            awaitEachGesture {
-                val down = awaitFirstDown()
-                val gesture = ListeningGesture(initialZoom)
-                while (true) {
-                    val pointer = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
-                    if (pointer.isConsumed) break
-                    if (!pointer.pressed) {
-                        if (gesture.isTap) reveal()
-                        break
-                    }
-                    val delta = pointer.position - down.position
-                    val slop = maxOf(viewConfiguration.touchSlop, size.height * .045f)
-                    val vertical = if (delta.y > 0) (delta.y - slop).coerceAtLeast(0f)
-                        else (delta.y + slop).coerceAtMost(0f)
-                    val adjusted = gesture.move(-vertical / size.height.coerceAtLeast(1), delta.getDistance() > slop)
-                    if (!gesture.isTap) {
-                        updateZoom(adjusted)
+        .listeningPanelGesture(zoom, onZoom, onToggle))
+}
+
+@Composable
+internal fun Modifier.listeningPanelGesture(
+    zoom: Float = 1f,
+    onZoom: ((Float) -> Unit)? = null,
+    onToggle: () -> Unit,
+): Modifier {
+    val initialZoom by rememberUpdatedState(zoom)
+    val updateZoom by rememberUpdatedState(onZoom)
+    val toggle by rememberUpdatedState(onToggle)
+    return pointerInput(Unit) {
+        awaitEachGesture {
+            // Main-pass input reaches buttons, lists, and the scrubber before their parent.
+            val down = awaitFirstDown(requireUnconsumed = true)
+            val gesture = ListeningGesture(initialZoom)
+            while (true) {
+                val event = awaitPointerEvent()
+                if (event.changes.any { it.id != down.id && it.pressed }) break
+                val pointer = event.changes.firstOrNull { it.id == down.id } ?: break
+                if (pointer.isConsumed) break
+                if (!pointer.pressed) {
+                    if (gesture.isTap) {
                         pointer.consume()
+                        toggle()
                     }
+                    break
+                }
+                val delta = pointer.position - down.position
+                val slop = maxOf(viewConfiguration.touchSlop, size.height * .045f)
+                val vertical = if (delta.y > 0) (delta.y - slop).coerceAtLeast(0f)
+                    else (delta.y + slop).coerceAtMost(0f)
+                val adjusted = gesture.move(-vertical / size.height.coerceAtLeast(1), delta.getDistance() > slop)
+                if (!gesture.isTap) updateZoom?.let {
+                    it(adjusted)
+                    pointer.consume()
                 }
             }
-        })
+        }
+    }
 }
 
 internal fun musicPanelInFrontOf(head: Pose): Pose {

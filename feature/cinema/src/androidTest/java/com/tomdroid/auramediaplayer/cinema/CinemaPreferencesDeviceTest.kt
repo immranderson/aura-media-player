@@ -1,6 +1,7 @@
 package com.tomdroid.auramediaplayer.cinema
 
 import android.content.Context
+import android.content.ContextWrapper
 import androidx.core.content.edit
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -11,6 +12,33 @@ import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class CinemaPreferencesDeviceTest {
+    @Test
+    fun namedPresetsAndQuickSlotsRestoreAcrossInstances() {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val name = "presets-test-" + UUID.randomUUID()
+        val context = object : ContextWrapper(app) {
+            override fun getSharedPreferences(ignored: String, mode: Int) = app.getSharedPreferences(name, mode)
+        }
+        try {
+            val depth = CinemaPresetDepth(true, .42f, DepthSynthesis.EDGE_AWARE, DepthModel.MIDAS)
+            val preset = CinemaPreset("Evening", CinemaShape(1.7f, 35, -20), depth = depth)
+            val saved = CinemaPresetState(listOf(preset), preset.id, listOf(preset.id))
+            CinemaPresetRepository(context).save(saved)
+            assertEquals(saved, CinemaPresetRepository(context).load())
+            val default = checkNotNull(CinemaPresetRepository(context).load().defaultPreset)
+            val restored = CinemaPreferences(context).restore("first-movie", default)
+            assertEquals(depth, restored.presetDepth)
+            assertEquals(preset.shape, restored.placement?.shape)
+            assertEquals(depth, CinemaPreferences(context).restore("first-movie", null).presetDepth)
+            assertEquals(.35f, CinemaPreferences(context).restore("second-movie", null).depthStrength, 0f)
+            assertEquals(DepthModel.ZIP_DEPTH, CinemaPreferences(context).restore("second-movie", null).depthModel)
+            CinemaPreferences(context).saveDepthModel("second-movie", DepthModel.MIDAS)
+            assertEquals(DepthModel.MIDAS, CinemaPreferences(context).restore("second-movie", null).depthModel)
+        } finally {
+            app.deleteSharedPreferences(name)
+        }
+    }
+
     @Test
     fun aSavedMovieLayoutWinsOverTheDefaultAndPreservesLegacyCurvature() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext

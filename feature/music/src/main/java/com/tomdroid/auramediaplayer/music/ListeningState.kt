@@ -35,6 +35,7 @@ internal sealed interface ListeningIntent {
     data class Back(val fullSpaceActive: Boolean) : ListeningIntent
     data object ShowPlaylists : ListeningIntent
     data object HideControls : ListeningIntent
+    data object ToggleControls : ListeningIntent
     data object RevealControls : ListeningIntent
     data object LeaveSpace : ListeningIntent
     data object SpaceUnavailable : ListeningIntent
@@ -117,6 +118,9 @@ internal fun reduceListening(state: ListeningState, intent: ListeningIntent): Li
             else -> ListeningUpdate(state, listOf(ListeningEffect.OPEN_VIDEO))
         }
         ListeningIntent.RevealControls -> reveal()
+        ListeningIntent.ToggleControls -> if (panel.fullSpace && panel.controlsVisible) {
+            ListeningUpdate(state.copy(presentation = panel.copy(controlsVisible = false)))
+        } else reveal()
         ListeningIntent.LeaveSpace -> leaveSpace(returnHome = true)
         ListeningIntent.SpaceUnavailable -> if (panel.fullSpace) {
             leaveSpace(returnHome = true, failed = true)
@@ -174,6 +178,6 @@ private fun updateListeningState(state: ListeningState, intent: ListeningIntent)
         }, nextId = state.nextId + missing, spatialSound = true)
     }
     is ListeningIntent.Attach, is ListeningIntent.ShowListening, is ListeningIntent.Back,
-    ListeningIntent.RevealControls, ListeningIntent.LeaveSpace, ListeningIntent.SpaceUnavailable,
+    ListeningIntent.RevealControls, ListeningIntent.ToggleControls, ListeningIntent.LeaveSpace, ListeningIntent.SpaceUnavailable,
     ListeningIntent.OpenVideo -> state
 }

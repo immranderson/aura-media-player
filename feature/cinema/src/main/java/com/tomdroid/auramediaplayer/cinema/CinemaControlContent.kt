@@ -29,8 +29,8 @@ internal data class CinemaPanelControls(
     val holdMillis: Int,
     val depthStrength: Float,
     val depthStatus: DepthVideoStatus,
-    val compareIn2d: Boolean,
-    val canCompare: Boolean,
+    val showing3d: Boolean,
+    val canToggleDepth: Boolean,
     val notice: String?,
 )
 
@@ -58,22 +58,25 @@ internal fun CinemaControlContent(
     clearNotice: () -> Unit,
     changeHoldMillis: (Int) -> Unit,
     changeDepthStrength: (Float) -> Unit,
+    commitDepthStrength: () -> Unit,
 ) {
     val panel = state.panel
     val status = controls.notice
-    val compare = { if (movie != null) send(Intent.ToggleDepthComparison(movie)) }
+    val toggleDepth = {
+        if (movie != null) send(Intent.ToggleToolbarDepth(movie, controls.depthStatus == DepthVideoStatus.UNAVAILABLE))
+    }
     fun showPanel(next: CinemaPanel) = send(Intent.ShowPanel(next))
     fun commitPlacement() {
         if (movie != null) send(Event.PlacementCommitted(movie, currentScreen.placement()))
     }
 
-    fun applyLayout(placement: CinemaPlacement, audio: CinemaAudioMode? = null) {
+    fun applyLayout(placement: CinemaPlacement, audio: CinemaAudioMode? = null, depth: CinemaPresetDepth? = null) {
         if (movie == null || currentScreen.pinning) return
         currentScreen.selectSeat(placement.seat, reframe = true)
         currentScreen.resize(placement.shape.scale)
         currentScreen.bend(placement.shape.horizontal)
         currentScreen.bendVertically(placement.shape.vertical)
-        send(Event.LayoutApplied(movie, currentScreen.placement(placement.profile), audio))
+        send(Event.LayoutApplied(movie, currentScreen.placement(placement.profile), audio, depth))
     }
 
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
@@ -105,8 +108,8 @@ internal fun CinemaControlContent(
                     onTracks = { showPanel(CinemaPanel.Tracks(it)) },
                     onMore = { showPanel(CinemaPanel.Options) },
                     onHide = currentScreen::hideControls,
-                    compareIn2d = controls.compareIn2d,
-                    onCompare = compare.takeIf { controls.canCompare },
+                    showing3d = controls.showing3d,
+                    onToggleDepth = toggleDepth.takeIf { controls.canToggleDepth },
                     seekBar = { SeekBar(playback, it, largeTarget = true) },
                     playButton = { PlaybackButton(playback) },
                 )
@@ -142,11 +145,12 @@ internal fun CinemaControlContent(
                         navigation.openPhotos?.let { TextButton(onClick = it) { Text(stringResource(PlayerR.string.open_photos)) } }
                         DepthOptions(configuration.generatedDepth, controls.depthStrength, playback.stereo.sideBySide, controls.depthStatus, onEnabled = {
                             if (movie != null) send(Intent.SetDepth(movie, it))
-                        }, onStrength = changeDepthStrength, onStrengthFinished = {
-                            send(CinemaSetting.DepthStrength(controls.depthStrength))
-                        }, compareIn2d = controls.compareIn2d, onCompare = compare.takeIf { controls.canCompare },
+                        }, onStrength = changeDepthStrength, onStrengthFinished = commitDepthStrength,
+                            showing3d = controls.showing3d, onToggleDepth = toggleDepth.takeIf { controls.canToggleDepth },
                             synthesis = configuration.depthSynthesis, onSynthesis = {
                                 if (movie != null) send(Intent.SelectDepthSynthesis(movie, it))
+                            }, model = configuration.depthModel, onModel = {
+                                if (movie != null) send(Intent.SelectDepthModel(movie, it))
                             })
                         CinemaPresetOptions(
                             currentScreen.controls(), state.presets, configuration.audio, configuration.placement?.profile,
@@ -160,8 +164,9 @@ internal fun CinemaControlContent(
                                     applyLayout(currentScreen.placement(configuration.placement?.profile).copy(seat = seat))
                                 }
                             },
-                            onPreset = { applyLayout(CinemaPlacement(it.shape, it.seat), it.audio) },
+                            onPreset = { applyLayout(CinemaPlacement(it.shape, it.seat), it.audio, it.depth) },
                             accept = { send(Intent.EditPreset(it)) },
+                            depth = configuration.presetDepth.copy(strength = controls.depthStrength),
                         )
                         if (state.audioStatus == SpeakerStatus.UNAVAILABLE) {
                             Text("Spatial output is unavailable for this track or audio device. Using device audio.",

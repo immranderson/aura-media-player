@@ -90,12 +90,15 @@ fun ImmersivePlayer(
     CinemaAudio(session, screen.takeUnless { isClear }, playback, audioMode, capabilities.isSpatialAudioEnabled) {
         if (movie != null) cinema.accept(Event.AudioChanged(movie, audioMode, it))
     }
-    var depthStrength by remember(state.interaction.depthStrength) { mutableFloatStateOf(state.interaction.depthStrength) }
+    var depthStrength by remember(movie, configuration.depthStrength) { mutableFloatStateOf(configuration.depthStrength) }
     var depthStatus by remember { mutableStateOf(DepthVideoStatus.OFF) }
     val compareIn2d = movieReady && state.compareIn2d
-    val canCompare = movieReady && configuration.generatedDepth && !playback.stereo.sideBySide && depthStatus == DepthVideoStatus.ON
+    val sourceStereo = playback.stereo.sideBySide
+    val canToggleDepth = movieReady && !sourceStereo
+    val showing3d = sourceStereo || (configuration.generatedDepth && !compareIn2d &&
+        depthStatus != DepthVideoStatus.UNAVAILABLE)
     DepthVideoOutput(screen.takeUnless { controlPanelReady == false }, playback, configuration.generatedDepth,
-        depthStrength, compareIn2d, configuration.depthSynthesis) { depthStatus = it }
+        depthStrength, compareIn2d, configuration.depthSynthesis, configuration.depthModel, state.depthRetry) { depthStatus = it }
 
     if (screen == null || controlPanelReady == false) {
         if (mount.creationFinished) WindowPlayer(playback, onOpen, onFullSpace = null, onMusic = onMusic,
@@ -109,7 +112,7 @@ fun ImmersivePlayer(
         VideoControlPanel(screen, 620.dp, barHeight, expanded, { controlPanelReady = it }) {
             CinemaControlContent(
                 screen, playback, movie, state, configuration,
-                CinemaPanelControls(palmEnabled, holdMillis, depthStrength, depthStatus, compareIn2d, canCompare, status),
+                CinemaPanelControls(palmEnabled, holdMillis, depthStrength, depthStatus, showing3d, canToggleDepth, status),
                 CinemaPanelNavigation(onOpen, onMusic, onMacMedia, onPhotos) { session.scene.requestHomeSpace() },
                 permissions, cinema::accept, toggleClearView,
                 startCenter = {
@@ -120,6 +123,7 @@ fun ImmersivePlayer(
                 clearNotice = { notice = null },
                 changeHoldMillis = { holdMillis = it },
                 changeDepthStrength = { depthStrength = it },
+                commitDepthStrength = { if (movie != null) cinema.accept(Intent.SetDepthStrength(movie, depthStrength)) },
             )
         }
     }

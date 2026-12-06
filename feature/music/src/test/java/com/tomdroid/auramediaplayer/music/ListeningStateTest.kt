@@ -34,6 +34,16 @@ class ListeningStateTest {
         assertEquals(listOf(ListeningEffect.OPEN_VIDEO), opened.effects)
     }
 
+    @Test fun pinchDismissesAndRecallsControlsWithoutLeavingTheScene() {
+        val entered = reduceListening(ListeningState(), ListeningIntent.ShowListening(home)).state
+        val hidden = reduceListening(entered, ListeningIntent.ToggleControls)
+        assertFalse(hidden.state.presentation.controlsVisible)
+        assertTrue(hidden.effects.isEmpty())
+        val shown = reduceListening(hidden.state, ListeningIntent.ToggleControls)
+        assertEquals(entered, shown.state)
+        assertEquals(listOf(ListeningEffect.RECENTER_CONTROLS), shown.effects)
+    }
+
     @Test fun savingRoomUsesCommittedPlacementsAndIgnoresCallbacksFromOldLayout() {
         val pose = Pose(Vector3(.3f, 0f, -.7f))
         val start = ListeningState()

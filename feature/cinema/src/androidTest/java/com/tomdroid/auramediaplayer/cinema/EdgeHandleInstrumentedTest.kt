@@ -78,12 +78,13 @@ class EdgeHandleInstrumentedTest {
                         }
                         drag(GrabRegion.UPPER_LEFT, PalmSide.LEFT, Vector3(-0.12f, 0.06f, 0f))
                         assertTrue("Left corner should resize the oversized movie", screen.scale > 2.15f)
-                        drag(GrabRegion.CURVE, PalmSide.RIGHT, Vector3(0f, 0.14f, 0f))
-                        assertTrue("Right handle should curve the same movie", screen.curve > 35)
+                        drag(GrabRegion.CURVE, PalmSide.RIGHT, Vector3(0f, -0.14f, 0f))
+                        assertTrue("Dragging the right handle down should bend toward the viewer", screen.curve > 35)
 
                         val horizontal = screen.curve
                         drag(GrabRegion.CURVE_TOP, PalmSide.LEFT, Vector3(0f, 0.10f, 0f))
-                        assertTrue("Top handle should add a dome", screen.verticalCurve > 25 && screen.curve == horizontal)
+                        assertTrue("Dragging the top handle up should bend away", screen.verticalCurve < -25 && screen.curve == horizontal)
+                        val vertical = screen.verticalCurve
                         for (degrees in listOf(-360, -180, 180, 360, 0)) {
                             screen.bend(degrees)
                             assertTrue("XR mesh should accept $degrees degrees", screen.curve == degrees)
@@ -93,7 +94,7 @@ class EdgeHandleInstrumentedTest {
                         screen.recenter(useCurrentView = true)
                         screen.updateView(centerHead, centered, time)
                         assertTrue("Center should place the dome along the new view", Pose.distance(centered, screen.pose()) < 0.01f)
-                        assertTrue(screen.verticalCurve > 25)
+                        assertEquals("Center should preserve the vertical curve", vertical, screen.verticalCurve)
                         // Exercise the same native callback used by the surface with no joint tracker.
                         screen.revealOnPinchOnly = true
                         val fadeTime = android.os.SystemClock.uptimeMillis()

@@ -495,7 +495,7 @@ internal class ScreenAdjustment {
         if (region.bends) {
             val rise = edgeDrag(current, screen, translation).y
             val limit = if (region.verticalCurve) MAX_VERTICAL_CURVE else MAX_CURVE_DEGREES
-            val desired = (current.curve + afterDeadZone(rise, 0.006f) * 560f)
+            val desired = (current.curve - afterDeadZone(rise, 0.006f) * 560f)
                 .coerceIn(-limit.toFloat(), limit.toFloat())
             current.filteredCurve += (desired - current.filteredCurve) * fraction
             if (region.verticalCurve) screen.bendVertically(current.filteredCurve.roundToInt())

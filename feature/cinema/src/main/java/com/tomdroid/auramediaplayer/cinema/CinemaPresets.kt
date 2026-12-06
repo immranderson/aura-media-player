@@ -41,6 +41,7 @@ internal data class CinemaPreset(
     val seat: CinemaSeat = CinemaSeat(),
     val audio: CinemaAudioMode = CinemaAudioMode.DEVICE,
     val id: String = UUID.randomUUID().toString(),
+    val depth: CinemaPresetDepth? = null,
 )
 
 @Singleton
@@ -50,7 +51,14 @@ internal class CinemaPresetRepository @Inject constructor(@ApplicationContext co
     fun load(): CinemaPresetState {
         val presets = readPresets()
         val default = preferences.getString("default_preset", null)?.takeIf { id -> presets.any { it.id == id } }
-        return CinemaPresetState(presets, default)
+        val encoded = preferences.getString("quick_presets", null)
+        val quick = if (encoded == null) presets.take(MAX_QUICK_PRESETS).map(CinemaPreset::id)
+        else runCatching {
+            val slots = JSONArray(encoded)
+            List(slots.length()) { slots.getString(it) }
+                .filter { id -> presets.any { it.id == id } }.distinct().take(MAX_QUICK_PRESETS)
+        }.getOrDefault(emptyList())
+        return CinemaPresetState(presets, default, quick)
     }
 
     private fun readPresets(): List<CinemaPreset> = runCatching {
@@ -71,7 +79,18 @@ internal class CinemaPresetRepository @Inject constructor(@ApplicationContext co
                     )
                     val audio = CinemaAudioMode.entries.firstOrNull { it.name == item.optString("audio") } ?: CinemaAudioMode.DEVICE
                     val id = item.optString("id").ifBlank { UUID.nameUUIDFromBytes(name.toByteArray(Charsets.UTF_8)).toString() }
-                    add(CinemaPreset(name, CinemaShape(scale, horizontal, vertical), seat, audio, id))
+                    val depth = item.optJSONObject("depth")?.let {
+                        CinemaPresetDepth(
+                            it.optBoolean("enabled"),
+                            it.optDouble("strength", DEFAULT_DEPTH_STRENGTH.toDouble()).toFloat()
+                                .takeIf(Float::isFinite)?.coerceIn(.1f, 1f) ?: DEFAULT_DEPTH_STRENGTH,
+                            DepthSynthesis.entries.firstOrNull { mode -> mode.name == it.optString("synthesis") }
+                                ?: DepthSynthesis.EDGE_AWARE,
+                            DepthModel.entries.firstOrNull { model -> model.name == it.optString("model") }
+                                ?: DepthModel.ZIP_DEPTH,
+                        )
+                    }
+                    add(CinemaPreset(name, CinemaShape(scale, horizontal, vertical), seat, audio, id, depth))
                 }
             }
         }
@@ -80,19 +99,32 @@ internal class CinemaPresetRepository @Inject constructor(@ApplicationContext co
     fun save(state: CinemaPresetState) {
         val entries = JSONArray()
         state.presets.forEach { preset ->
-            entries.put(JSONObject().put("id", preset.id).put("name", preset.name).put("scale", preset.shape.scale.toDouble())
+            val item = JSONObject().put("id", preset.id).put("name", preset.name).put("scale", preset.shape.scale.toDouble())
                 .put("horizontal", preset.shape.horizontal).put("vertical", preset.shape.vertical).put("row", preset.seat.row.name)
-                .put("column", preset.seat.column.name).put("audio", preset.audio.name))
+                .put("column", preset.seat.column.name).put("audio", preset.audio.name)
+            preset.depth?.let {
+                item.put("depth", JSONObject().put("enabled", it.enabled).put("strength", it.strength.toDouble())
+                    .put("synthesis", it.synthesis.name).put("model", it.model.name))
+            }
+            entries.put(item)
         }
         preferences.edit {
             putString("presets", entries.toString())
             putString("default_preset", state.defaultId)
+            putString("quick_presets", JSONArray(state.quickIds).toString())
         }
     }
 }
 
-internal data class CinemaPresetState(val presets: List<CinemaPreset>, val defaultId: String? = null) {
+internal const val MAX_QUICK_PRESETS = 3
+
+internal data class CinemaPresetState(
+    val presets: List<CinemaPreset>,
+    val defaultId: String? = null,
+    val quickIds: List<String> = emptyList(),
+) {
     val defaultPreset get() = presets.firstOrNull { it.id == defaultId }
+    val quickPresets get() = quickIds.mapNotNull { id -> presets.firstOrNull { it.id == id } }
 }
 
 internal sealed interface CinemaPresetIntent {
@@ -100,6 +132,7 @@ internal sealed interface CinemaPresetIntent {
     data class Update(val preset: CinemaPreset) : CinemaPresetIntent
     data class Delete(val id: String) : CinemaPresetIntent
     data class SetDefault(val id: String?) : CinemaPresetIntent
+    data class ToggleQuick(val id: String) : CinemaPresetIntent
 }
 
 internal fun reducePresets(current: CinemaPresetState, intent: CinemaPresetIntent): CinemaPresetState {
@@ -116,7 +149,10 @@ internal fun reducePresets(current: CinemaPresetState, intent: CinemaPresetInten
         is CinemaPresetIntent.Save -> {
             val preset = clean(intent.preset) ?: return current
             if (current.presets.any { it.id == preset.id }) current
-            else current.copy(presets = current.presets + preset)
+            else current.copy(
+                presets = current.presets + preset,
+                quickIds = if (current.quickIds.size < MAX_QUICK_PRESETS) current.quickIds + preset.id else current.quickIds,
+            )
         }
         is CinemaPresetIntent.Update -> {
             val preset = clean(intent.preset) ?: return current
@@ -125,7 +161,14 @@ internal fun reducePresets(current: CinemaPresetState, intent: CinemaPresetInten
         is CinemaPresetIntent.Delete -> current.copy(
             presets = current.presets.filterNot { it.id == intent.id },
             defaultId = current.defaultId.takeUnless { it == intent.id },
+            quickIds = current.quickIds - intent.id,
         )
+        is CinemaPresetIntent.ToggleQuick -> when {
+            intent.id in current.quickIds -> current.copy(quickIds = current.quickIds - intent.id)
+            current.quickIds.size < MAX_QUICK_PRESETS && current.presets.any { it.id == intent.id } ->
+                current.copy(quickIds = current.quickIds + intent.id)
+            else -> current
+        }
         is CinemaPresetIntent.SetDefault -> {
             if (intent.id == null || current.presets.any { it.id == intent.id }) current.copy(defaultId = intent.id)
             else current

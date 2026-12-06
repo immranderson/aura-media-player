@@ -141,10 +141,10 @@ class ScreenAdjustmentTest {
             frame(left = pinch(0f))
             repeat(25) { frame(left = pinch(0f, y = -0.10f)) }
             if (region.verticalCurve) {
-                assertTrue(screen.verticalCurve < -30)
+                assertTrue(screen.verticalCurve > 30)
                 assertEquals(0, screen.curve)
             } else {
-                assertTrue(screen.curve < -30)
+                assertTrue(screen.curve > 30)
                 assertEquals(0, screen.verticalCurve)
             }
             screen.native.clear()
@@ -240,9 +240,9 @@ class ScreenAdjustmentTest {
         screen.pinned = true
         screen.native[PalmSide.LEFT] = GrabRegion.CURVE
         frame(left = pinch(0.1f))
-        repeat(24) { frame(left = pinch(0.1f, y = 0.14f)) }
+        repeat(24) { frame(left = pinch(0.1f, y = -0.14f)) }
         assertTrue(screen.curve > 65)
-        repeat(45) { frame(left = pinch(0.1f, y = -0.12f)) }
+        repeat(45) { frame(left = pinch(0.1f, y = 0.12f)) }
         assertTrue(screen.curve < 0)
         assertEquals(1f, screen.scale, 0f)
     }

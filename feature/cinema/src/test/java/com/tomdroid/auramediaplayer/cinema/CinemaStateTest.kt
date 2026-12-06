@@ -63,6 +63,19 @@ class CinemaStateTest {
     }
 
     @Test
+    fun toolbarStartsAt35PercentAndSwitchesBetweenLive3dAndFlat() {
+        assertEquals(.35f, initial.configuration.depthStrength, 0f)
+        val enabled = reduceCinema(initial, Intent.ToggleToolbarDepth(movie))
+        assertTrue(enabled.configuration.generatedDepth)
+        val flat = reduceCinema(enabled, Intent.ToggleToolbarDepth(movie))
+        assertTrue(flat.compareIn2d)
+        assertEquals(enabled, reduceCinema(flat, Intent.ToggleToolbarDepth(movie)))
+        val retried = reduceCinema(flat, Intent.ToggleToolbarDepth(movie, retryFailed = true))
+        assertFalse(retried.compareIn2d)
+        assertEquals(1, retried.depthRetry)
+    }
+
+    @Test
     fun clearViewOnlyResumesPlaybackWhenItWasPlaying() {
         for (playing in listOf(true, false)) {
             val toggle = Intent.ToggleClearView(movie, resumePlayback = playing)

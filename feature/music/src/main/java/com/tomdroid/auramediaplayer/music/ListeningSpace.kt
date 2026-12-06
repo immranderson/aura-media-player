@@ -99,6 +99,9 @@ internal class SpacePainter(private val context: Context) {
             tunnel.setFloatUniform("zoom", zoom)
             tunnel.setFloatUniform("surround", if (surround) 1f else 0f)
             tunnel.setFloatUniform("prism", if (scene == ListeningScene.PRISM) 1f else 0f)
+            tunnel.setFloatUniform("liveAudio", signal.amplitude.rms, signal.amplitude.peak,
+                signal.levels.bass, signal.levels.onset)
+            tunnel.setFloatUniform("waveContour", signal.contour.fundamental, signal.contour.second, signal.contour.third)
             rhythm.wave.copyTexturePixels(wavePixels)
             waveBitmap.setPixels(wavePixels, 0, wavePixels.size, 0, 0, wavePixels.size, 1)
             tunnel.setInputBuffer("waveform", BitmapShader(waveBitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply {

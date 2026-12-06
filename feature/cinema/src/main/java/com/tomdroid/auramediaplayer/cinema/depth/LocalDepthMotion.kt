@@ -17,6 +17,7 @@ internal class LocalDepthMotion {
         val changedReference = previousReference !== reference
         val elapsed = (now - previousTime).coerceIn(0L, 100L)
         val alpha = if (changedReference) 1f else 1f - exp(-elapsed / 28f)
+        val confidenceLoss = if (changedReference) 1f else 1f - exp(-elapsed / 9f)
         previousReference = reference
         previousTime = now
         val cameraX = (frame.x - reference.x) * MovieMotion.WIDTH
@@ -29,7 +30,8 @@ internal class LocalDepthMotion {
                 val offset = (row * COLUMNS + column) * 3
                 filtered[offset] += (match.dx - filtered[offset]) * alpha
                 filtered[offset + 1] += (match.dy - filtered[offset + 1]) * alpha
-                filtered[offset + 2] += (match.confidence - filtered[offset + 2]) * alpha
+                val trust = match.confidence - filtered[offset + 2]
+                filtered[offset + 2] += trust * if (trust < 0f) confidenceLoss else alpha
                 pixels.put(byte(.5f + filtered[offset] / (2 * SEARCH)))
                 pixels.put(byte(.5f + filtered[offset + 1] / (2 * SEARCH)))
                 pixels.put(byte(filtered[offset + 2]))

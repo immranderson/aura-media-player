@@ -2,14 +2,18 @@ package com.tomdroid.auramediaplayer.cinema
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -17,6 +21,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,8 +53,8 @@ internal fun PlaybackBar(
     onTracks: (Int) -> Unit,
     onMore: () -> Unit,
     onHide: () -> Unit,
-    compareIn2d: Boolean,
-    onCompare: (() -> Unit)?,
+    showing3d: Boolean,
+    onToggleDepth: (() -> Unit)?,
     seekBar: @Composable (Modifier) -> Unit,
     playButton: @Composable () -> Unit,
 ) {
@@ -65,9 +71,7 @@ internal fun PlaybackBar(
                 R.drawable.ic_follow, onFollow, placementEnabled)
             HintIconButton(stringResource(R.string.center_screen), R.drawable.ic_center, onCenter, placementEnabled)
             Spacer(Modifier.weight(1f))
-            if (onCompare != null) {
-                DepthComparisonButton(compareIn2d, onCompare)
-            }
+            DepthToggleButton(showing3d, onToggleDepth)
             TrackButtons(onTracks)
             HintIconButton(stringResource(PlayerR.string.open_video), R.drawable.ic_file, onOpen)
             HintIconButton(stringResource(R.string.more), R.drawable.ic_more, onMore)
@@ -85,7 +89,7 @@ internal fun CinemaToolbarPreview() {
                 PlaybackBar(
                     following = false, placementEnabled = true,
                     onCenter = {}, onFollow = {}, onOpen = {}, onTracks = {}, onMore = {}, onHide = {},
-                    compareIn2d = true, onCompare = {},
+                    showing3d = false, onToggleDepth = {},
                     seekBar = { SeekBar(2_880_000L, 6_300_000L, seekable = true, clipRevision = 1,
                         seekTo = {}, modifier = it, largeTarget = true) },
                     playButton = { PlaybackButton(ended = false, wantsToPlay = true, enabled = true, onToggle = {}) },
@@ -228,6 +232,7 @@ internal fun Hint(message: Int) {
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun CinemaPresetOptions(
     screen: CinemaScreenControls,
@@ -239,10 +244,11 @@ internal fun CinemaPresetOptions(
     onSeat: (CinemaSeat) -> Unit,
     onPreset: (CinemaPreset) -> Unit,
     accept: (CinemaPresetIntent) -> Unit,
+    depth: CinemaPresetDepth = CinemaConfiguration().presetDepth,
 ) {
-    var naming by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
-    var updating by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<CinemaPreset?>(null) }
-    var name by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf("") }
+    var naming by remember { mutableStateOf(false) }
+    var updating by remember { mutableStateOf<CinemaPreset?>(null) }
+    var name by remember { mutableStateOf("") }
     Column {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Screen presets", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
@@ -256,7 +262,7 @@ internal fun CinemaPresetOptions(
                 FilterChip(audio == mode, { onAudio(mode) }, { Text(mode.title) })
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             TheaterProfile.entries.forEach { profile ->
                 FilterChip(
                     selected = profile == selectedProfile,
@@ -265,8 +271,16 @@ internal fun CinemaPresetOptions(
                     enabled = !screen.pinning,
                 )
             }
-            TextButton(onClick = { updating = null; name = ""; naming = true }) { Text("Save preset") }
         }
+        if (state.quickPresets.isNotEmpty()) {
+            Text("Quick presets", style = MaterialTheme.typography.titleSmall)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                for (preset in state.quickPresets) {
+                    FilterChip(false, { onPreset(preset) }, { Text(preset.name) }, enabled = !screen.pinning)
+                }
+            }
+        }
+        TextButton(onClick = { updating = null; name = ""; naming = true }) { Text("Save current setup") }
         if (selectedProfile != null && screen.differsFrom(selectedProfile)) {
             Text(stringResource(R.string.profile_modified), style = MaterialTheme.typography.bodySmall)
         }
@@ -280,30 +294,33 @@ internal fun CinemaPresetOptions(
                 FilterChip(screen.seat.column == column, { onSeat(screen.seat.copy(column = column)) }, { Text(column.title) })
             }
         }
-        state.presets.forEach { preset ->
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(modifier = Modifier.weight(1f), onClick = { onPreset(preset) }, enabled = !screen.pinning) { Text(preset.name, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) }
-                val isDefault = state.defaultId == preset.id
-                FilterChip(isDefault, { accept(CinemaPresetIntent.SetDefault(if (isDefault) null else preset.id)) },
-                    { Text(if (isDefault) "Default" else "Set default") })
-                TextButton(onClick = { updating = preset; name = preset.name; naming = true }) { Text("Update") }
-                TextButton(onClick = { accept(CinemaPresetIntent.Delete(preset.id)) }) { Text("Delete") }
+        if (state.presets.isNotEmpty()) {
+            Text("New videos use ${state.defaultPreset?.name ?: TheaterProfile.THEATER.title}.",
+                style = MaterialTheme.typography.bodySmall)
+            for (preset in state.presets) {
+                SavedPresetRow(preset, state, onPreset, accept, !screen.pinning) {
+                    updating = preset
+                    name = preset.name
+                    naming = true
+                }
             }
         }
     }
     if (naming) {
         val editing = updating
         val nameExists = state.presets.any { it.id != editing?.id && it.name.equals(name.trim(), ignoreCase = true) }
-        androidx.compose.material3.AlertDialog(
+        AlertDialog(
             onDismissRequest = { naming = false },
             title = { Text(if (editing == null) "Save screen preset" else "Update screen preset") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (editing != null) Text("Save the current screen, seat, and audio settings to this preset.")
-                    androidx.compose.material3.OutlinedTextField(
+                    Text("Saves screen size, both curves, seat, audio, and 3D settings.")
+                    OutlinedTextField(
                         value = name, onValueChange = { name = it }, label = { Text("Name") }, singleLine = true,
                         isError = nameExists,
-                        supportingText = if (nameExists) {{ Text("A preset with this name already exists") }} else null,
+                        supportingText = if (nameExists) {
+                            { Text("A preset with this name already exists") }
+                        } else null,
                     )
                 }
             },
@@ -311,9 +328,9 @@ internal fun CinemaPresetOptions(
                 TextButton(enabled = name.isNotBlank() && !nameExists, onClick = {
                     val shape = CinemaShape(screen.scale, screen.curve, screen.verticalCurve)
                     if (editing == null) {
-                        accept(CinemaPresetIntent.Save(CinemaPreset(name, shape, screen.seat, audio)))
+                        accept(CinemaPresetIntent.Save(CinemaPreset(name, shape, screen.seat, audio, depth = depth)))
                     } else {
-                        accept(CinemaPresetIntent.Update(editing.copy(name = name, shape = shape, seat = screen.seat, audio = audio)))
+                        accept(CinemaPresetIntent.Update(editing.copy(name = name, shape = shape, seat = screen.seat, audio = audio, depth = depth)))
                     }
                     naming = false
                 }) { Text(if (editing == null) "Save" else "Update") }
@@ -323,6 +340,30 @@ internal fun CinemaPresetOptions(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SavedPresetRow(
+    preset: CinemaPreset,
+    state: CinemaPresetState,
+    onPreset: (CinemaPreset) -> Unit,
+    accept: (CinemaPresetIntent) -> Unit,
+    canApply: Boolean,
+    update: () -> Unit,
+) {
+    val isQuick = preset.id in state.quickIds
+    val isDefault = state.defaultId == preset.id
+    Column {
+        TextButton(onClick = { onPreset(preset) }, enabled = canApply) { Text(preset.name) }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            FilterChip(isQuick, { accept(CinemaPresetIntent.ToggleQuick(preset.id)) }, { Text("Quick preset") },
+                enabled = isQuick || state.quickIds.size < MAX_QUICK_PRESETS)
+            FilterChip(isDefault, { accept(CinemaPresetIntent.SetDefault(preset.id.takeUnless { isDefault })) },
+                { Text("Use for new videos") })
+            TextButton(onClick = update) { Text("Update") }
+            TextButton(onClick = { accept(CinemaPresetIntent.Delete(preset.id)) }) { Text("Delete") }
+        }
+    }
+}
 
 @Composable
 internal fun DepthOptions(
@@ -333,10 +374,12 @@ internal fun DepthOptions(
     onEnabled: (Boolean) -> Unit,
     onStrength: (Float) -> Unit,
     onStrengthFinished: () -> Unit,
-    compareIn2d: Boolean,
-    onCompare: (() -> Unit)?,
+    showing3d: Boolean,
+    onToggleDepth: (() -> Unit)?,
     synthesis: DepthSynthesis,
     onSynthesis: (DepthSynthesis) -> Unit,
+    model: DepthModel,
+    onModel: (DepthModel) -> Unit,
 ) {
     Column {
         GestureSwitch(R.string.generated_depth, enabled && !sourceIsStereo, enabled = !sourceIsStereo,
@@ -351,11 +394,25 @@ internal fun DepthOptions(
             }
             message?.let { Text(stringResource(it), style = MaterialTheme.typography.bodySmall) }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(stringResource(R.string.depth_model), style = MaterialTheme.typography.titleSmall)
+                for (choice in DepthModel.entries) {
+                    val name = stringResource(when (choice) {
+                        DepthModel.ZIP_DEPTH -> R.string.depth_zipdepth
+                        DepthModel.ZIP_DEPTH_FAST -> R.string.depth_zipdepth_fast
+                        DepthModel.MIDAS -> R.string.depth_midas
+                    })
+                    FilterChip(selected = model == choice, onClick = { onModel(choice) }, label = { Text(name) })
+                }
+            }
+            if (model == DepthModel.ZIP_DEPTH_FAST) {
+                Text(stringResource(R.string.depth_fast_hint), style = MaterialTheme.typography.bodySmall)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 for (choice in DepthSynthesis.entries) {
                     val name = stringResource(if (choice == DepthSynthesis.SMOOTH) R.string.depth_smooth else R.string.depth_edge_aware)
                     FilterChip(selected = synthesis == choice, onClick = { onSynthesis(choice) }, label = { Text(name) })
                 }
-                onCompare?.let { DepthComparisonButton(compareIn2d, it) }
+                if (onToggleDepth != null) DepthToggleButton(showing3d, onToggleDepth)
             }
             ValueSlider(R.string.generated_depth_strength,
                 stringResource(R.string.generated_depth_percent, (strength * 100).roundToInt()),
@@ -365,9 +422,13 @@ internal fun DepthOptions(
 }
 
 @Composable
-private fun DepthComparisonButton(compareIn2d: Boolean, onCompare: () -> Unit) {
-    val action = stringResource(if (compareIn2d) R.string.depth_show_3d else R.string.depth_show_2d)
-    FilterChip(selected = compareIn2d, onClick = onCompare,
-        label = { Text(stringResource(if (compareIn2d) R.string.depth_2d else R.string.depth_3d)) },
+private fun DepthToggleButton(showing3d: Boolean, onToggleDepth: (() -> Unit)?) {
+    val action = stringResource(when {
+        showing3d && onToggleDepth == null -> R.string.depth_native_3d
+        showing3d -> R.string.depth_show_2d
+        else -> R.string.depth_show_3d
+    })
+    FilterChip(selected = showing3d, onClick = { onToggleDepth?.invoke() }, enabled = onToggleDepth != null,
+        label = { Text(stringResource(R.string.depth_3d)) },
         modifier = Modifier.semantics { contentDescription = action })
 }

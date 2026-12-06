@@ -31,3 +31,7 @@ The helper advertises the share with Bonjour. It reuses its saved private key an
 If the Mac does not appear, open **Other ways to pair** on each device to use a QR code or copy the pairing link. Aura opens the Google Play services QR scanner with auto-zoom. The first scan may need to download the scanner module. Some guest Wi-Fi networks block connections between devices.
 
 Only supported media files beneath a shared folder appear. Files play directly with byte-range seeking. Format and codec support come from the Aura player.
+
+### Save a movie for travel
+
+Open **Mac media** on Aura, open a shared folder, and choose **Save** beside each movie you want to take with you. The button includes the size when the helper supplies it. Wait for **On Aura** before disconnecting. Open **Mac media → On Aura** to play or remove downloaded movies without Wi-Fi. Opening the same movie from its Mac folder also uses the saved copy.

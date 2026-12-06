@@ -205,8 +205,16 @@ internal fun TerrariumScene(
                             val shell = model(style.case)
                             val core = model(style.core)
                             val details = model(style.details)
-                            val origin = layoutOrigin ?: (placementOrigin
-                                ?: session.scene.mainPanelEntity.getPose(Space.ACTIVITY)).also { layoutOrigin = it }
+                            val origin = layoutOrigin ?: run {
+                                val fallback = placementOrigin ?: session.scene.mainPanelEntity.getPose(Space.ACTIVITY)
+                                val rooms = com.tomdroid.auramediaplayer.spatial.SavedRooms(context)
+                                rooms.active?.let { name ->
+                                    val pose = rooms.locate(session, name, fallback)
+                                    rooms.room(name)?.optJSONArray("gardenOffset")?.let {
+                                        pose compose com.tomdroid.auramediaplayer.spatial.SavedRooms.decode(it)
+                                    } ?: pose
+                                } ?: fallback
+                            }.also { layoutOrigin = it; com.tomdroid.auramediaplayer.spatial.SavedRooms.gardenOrigins[session] = it }
                             val occupied = planted.values.map { it.housing.getPose(Space.ACTIVITY).translation }
                             val position = savedPlacements[garden.id]?.let(origin::compose) ?: generateSequence(index) { it + 1 }
                                 .map { slot ->
@@ -272,7 +280,7 @@ internal fun TerrariumScene(
                     }
                     val playing = music.state.value.playing
                     val levels = motion.sample(music.audioFrame(), now).levels
-                    if (playing) time += (now - lastTick).coerceAtMost(66L) / 1000f
+                    if (playing) time += (now - lastTick).coerceAtMost(66L) / 1000f * music.state.value.intensity.speed
                     lastTick = now
                     val hasVolumes = planted.values.any { it.volume != null }
                     val eyes = if (hasVolumes) head?.let(viewpoints::eyes) else null

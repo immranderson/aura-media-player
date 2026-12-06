@@ -14,5 +14,8 @@ android {
 
 dependencies {
     compileOnly(libs.androidx.runtime) { isTransitive = false }
+    compileOnly(libs.androidx.arcore) { isTransitive = false }
+    compileOnly(libs.androidx.scenecore) { isTransitive = false }
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     compileOnly("androidx.annotation:annotation:1.9.1")
 }

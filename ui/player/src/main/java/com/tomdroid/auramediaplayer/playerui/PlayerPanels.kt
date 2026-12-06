@@ -4,6 +4,9 @@ import androidx.compose.foundation.AndroidExternalSurface
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -97,6 +100,7 @@ fun WindowPlayer(
         onMacMedia = onMacMedia,
         onPhotos = onPhotos,
         onRecents = { showRecents = true },
+        series = { OpenSeriesFolder(playback) },
         picture = {
             val videoWidth = minOf(maxWidth, maxHeight * playback.aspectRatio)
             AndroidExternalSurface(Modifier.size(videoWidth, videoWidth / playback.aspectRatio)) {
@@ -109,7 +113,7 @@ fun WindowPlayer(
                 androidx.compose.ui.viewinterop.AndroidView(
                     factory = { androidx.media3.ui.SubtitleView(it) },
                     modifier = Modifier.size(videoWidth, videoWidth / playback.aspectRatio),
-                    update = { it.setCues(playback.cues) },
+                    update = { it.applyCaptionStyle(playback.captionStyle); it.setCues(playback.cues) },
                 )
             }
             if (playback.buffering) CircularProgressIndicator(Modifier.size(32.dp))
@@ -122,6 +126,7 @@ fun WindowPlayer(
                         TrackButtons { trackType = it }
                     }
                     PlaybackControls(playback)
+                    UpcomingEpisode(playback)
                 }
             }
         },
@@ -137,6 +142,7 @@ private fun WindowPlayerContent(
     onMacMedia: (() -> Unit)?,
     onPhotos: (() -> Unit)?,
     onRecents: () -> Unit,
+    series: @Composable () -> Unit = {},
     picture: @Composable BoxWithConstraintsScope.() -> Unit,
     transport: @Composable () -> Unit,
 ) {
@@ -154,6 +160,7 @@ private fun WindowPlayerContent(
                 onOpen = onOpen,
                 showOpen = hasVideo,
                 actions = {
+                    series()
                     TextButton(onClick = onRecents) { Text("Recents") }
                     onMacMedia?.let { TextButton(onClick = it) { Text("Mac media") } }
                     onPhotos?.let { TextButton(onClick = it) { Text(stringResource(R.string.open_photos)) } }
@@ -287,6 +294,8 @@ fun SeekBar(
     modifier: Modifier = Modifier,
     largeTarget: Boolean = false,
 ) {
+    val interaction = remember { MutableInteractionSource() }
+    val hovering by interaction.collectIsHoveredAsState()
     val seekLabel = stringResource(R.string.seek_video)
     var seekFraction by remember(clipRevision) { mutableStateOf<Float?>(null) }
     val elapsed = seekFraction?.let { (it * duration).roundToLong() } ?: position
@@ -300,7 +309,9 @@ fun SeekBar(
                 seekFraction = null
             },
             enabled = seekable && duration > 0,
-            modifier = Modifier.weight(1f).then(if (largeTarget) Modifier.height(80.dp) else Modifier)
+            modifier = Modifier.weight(1f).then(if (largeTarget) Modifier.height(98.dp).hoverable(interaction)
+                .background(if (hovering) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                    RoundedCornerShape(12.dp)).padding(horizontal = 10.dp) else Modifier)
                 .semantics { contentDescription = seekLabel },
         )
         Text(formatTime(duration), style = MaterialTheme.typography.labelMedium)

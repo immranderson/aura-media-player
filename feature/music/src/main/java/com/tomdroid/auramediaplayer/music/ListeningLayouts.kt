@@ -24,8 +24,15 @@ internal class ListeningLayoutRepository @Inject constructor(@ApplicationContext
 
     fun saveScene(scene: ListeningScene) = store.edit { putString("scene", scene.name) }
 
-    fun load(): List<ListeningLayout> = runCatching {
-        val data = JSONArray(store.getString("layouts", "[]"))
+    private val rooms = com.tomdroid.auramediaplayer.spatial.SavedRooms(context)
+    fun activeRoom(): ListeningLayout? = rooms.active?.let { rooms.room(it)?.optString("garden") }
+        ?.takeIf { it.isNotBlank() }?.let { decode(it).firstOrNull() }
+    fun rememberArrangement(state: ListeningState) {
+        rooms.latestGarden(encode(listOf(ListeningLayout("Current", state.gardens, state.placements))).toString())
+    }
+    fun load() = decode(store.getString("layouts", "[]").orEmpty())
+    private fun decode(json: String): List<ListeningLayout> = runCatching {
+        val data = JSONArray(json)
         (0 until data.length()).mapNotNull { i ->
             runCatching {
                 val layout = data.getJSONObject(i)
@@ -52,7 +59,7 @@ internal class ListeningLayoutRepository @Inject constructor(@ApplicationContext
         }
     }.getOrDefault(emptyList())
 
-    fun save(layouts: List<ListeningLayout>) {
+    private fun encode(layouts: List<ListeningLayout>): JSONArray {
         val data = JSONArray()
         layouts.forEach { layout ->
             val objects = JSONArray()
@@ -68,6 +75,10 @@ internal class ListeningLayoutRepository @Inject constructor(@ApplicationContext
             }
             data.put(JSONObject().put("name", layout.name).put("objects", objects))
         }
-        store.edit { putString("layouts", data.toString()) }
+        return data
+    }
+
+    fun save(layouts: List<ListeningLayout>) {
+        store.edit { putString("layouts", encode(layouts).toString()) }
     }
 }

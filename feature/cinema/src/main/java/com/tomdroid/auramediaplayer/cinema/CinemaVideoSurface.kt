@@ -113,7 +113,9 @@ internal class CinemaVideoSurface(
         }
     }
 
-    fun setCaptions(cues: List<Cue>, geometry: CinemaSurface, viewDistance: Float) {
+    private var appliedStyle: com.tomdroid.auramediaplayer.playback.CaptionStyle? = null
+
+    fun setCaptions(style: com.tomdroid.auramediaplayer.playback.CaptionStyle, cues: List<Cue>, geometry: CinemaSurface, viewDistance: Float) {
         captionCues = cues
         if (cues.isEmpty()) {
             captions?.node?.setEnabled(false)
@@ -123,6 +125,7 @@ internal class CinemaVideoSurface(
             captions = layer
             layer.node.addComponent(InteractableComponent.create(session) { onInput(it, layer.node) })
         }
+        if (style != appliedStyle) { layer.style(style); appliedStyle = style }
         layoutCaptions(geometry, viewDistance)
         layer.drawIfChanged(cues)
         layer.node.setEnabled(visible)

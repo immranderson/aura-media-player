@@ -104,14 +104,16 @@ fun ImmersivePlayer(
         if (mount.creationFinished) WindowPlayer(playback, onOpen, onFullSpace = null, onMusic = onMusic,
             onMacMedia = onMacMedia, onPhotos = onPhotos)
     } else if (!isClear) {
+        val roomSetups: RoomSetupViewModel = viewModel()
         val barHeight = when {
-            expanded -> 345.dp
-            permissions.handsAllowed && status == null -> 132.dp
-            else -> 176.dp
+            expanded -> 480.dp
+            playback.nextEpisode != null && !playback.nextDismissed && playback.duration - playback.position in 0..20000 -> 320.dp
+            permissions.handsAllowed && status == null -> 220.dp
+            else -> 272.dp
         }
         VideoControlPanel(screen, 620.dp, barHeight, expanded, { controlPanelReady = it }) {
             CinemaControlContent(
-                screen, playback, movie, state, configuration,
+                screen, playback, movie, state, configuration, roomSetups,
                 CinemaPanelControls(palmEnabled, holdMillis, depthStrength, depthStatus, showing3d, canToggleDepth, status),
                 CinemaPanelNavigation(onOpen, onMusic, onMacMedia, onPhotos) { session.scene.requestHomeSpace() },
                 permissions, cinema::accept, toggleClearView,

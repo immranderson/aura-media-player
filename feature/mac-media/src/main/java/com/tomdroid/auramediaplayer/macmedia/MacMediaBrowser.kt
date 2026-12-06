@@ -13,7 +13,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-data class SharedMacMedia(val uri: Uri, val title: String, val audio: Boolean)
+data class SharedMacMedia(val uri: Uri, val title: String, val audio: Boolean,
+    val siblings: List<com.tomdroid.auramediaplayer.playback.RecentVideo> = emptyList())
 
 @Composable
 fun MacMediaBrowser(onOpen: (SharedMacMedia) -> Unit, onClose: () -> Unit) {
@@ -89,6 +90,18 @@ fun MacMediaBrowser(onOpen: (SharedMacMedia) -> Unit, onClose: () -> Unit) {
                 else -> model.accept(intent)
             }
         },
+        downloads = model.downloads.collectAsStateWithLifecycle().value,
+        downloadStatus = model.downloadStatus.collectAsStateWithLifecycle().value,
+        onSave = model::save,
+        onRemove = model::remove,
+        onSaved = { selected ->
+            val folder = selected.uri.substringBeforeLast('/')
+            val siblings = model.downloads.value.filter { it.uri.substringBeforeLast('/') == folder }.map {
+                com.tomdroid.auramediaplayer.playback.RecentVideo(it.uri, it.title)
+            }
+            onOpen(SharedMacMedia(Uri.parse(selected.uri), selected.title, false, siblings))
+        },
+        isSaved = model::saved,
         onItem = { model.open(it)?.let(onOpen) },
     )
 }

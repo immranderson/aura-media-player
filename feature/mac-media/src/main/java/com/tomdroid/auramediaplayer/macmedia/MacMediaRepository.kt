@@ -23,7 +23,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 internal enum class MacItemKind { FOLDER, VIDEO, AUDIO }
-internal data class MacItem(val name: String, val kind: MacItemKind, val shareId: String? = null)
+internal data class MacItem(val name: String, val kind: MacItemKind, val shareId: String? = null, val bytes: Long = -1)
 private val shareIdPattern = Regex("[0-9a-f]{32}")
 private const val SHARE_SEGMENT = ".share"
 internal data class MacFolder(val name: String, val items: List<MacItem>)
@@ -175,7 +175,7 @@ internal class MacMediaRepository @Inject constructor(@ApplicationContext contex
                     val id = entry.optString("id").takeIf { shareIdPattern.matches(it) }
                     if (kind == null || name.isEmpty() || '/' in name || (route != "/v1/shares" && name.startsWith('.'))) continue
                     if (route == "/v1/shares" && (kind != MacItemKind.FOLDER || id == null)) continue
-                    add(MacItem(name, kind, id.takeIf { route == "/v1/shares" }))
+                    add(MacItem(name, kind, id.takeIf { route == "/v1/shares" }, entry.optLong("bytes", -1)))
                 }
             }
             return MacFolder(folderName, items)

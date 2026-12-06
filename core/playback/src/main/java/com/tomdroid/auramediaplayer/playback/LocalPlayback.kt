@@ -82,6 +82,30 @@ class LocalPlayback @Inject constructor(
     var aspectRatio by mutableStateOf(DEFAULT_ASPECT_RATIO)
         private set
     private val stereoPrefs = app.getSharedPreferences("video_stereo", 0)
+    var nightListening by mutableStateOf(stereoPrefs.getBoolean("nightListening", false))
+        private set
+    fun toggleNightListening() {
+        nightListening = !nightListening
+        decodedAudio.nightListening.value = nightListening
+        stereoPrefs.edit().putBoolean("nightListening", nightListening).apply()
+    }
+    var captionStyle by mutableStateOf(CaptionStyle(
+        stereoPrefs.getFloat("captionSize", .0533f), stereoPrefs.getFloat("captionOpacity", .8f),
+        stereoPrefs.getFloat("captionBottom", .08f)))
+        private set
+    fun styleCaptions(style: CaptionStyle) {
+        captionStyle = style
+        stereoPrefs.edit().putFloat("captionSize", style.size).putFloat("captionOpacity", style.opacity)
+            .putFloat("captionBottom", style.bottom).apply()
+    }
+    var subtitleDelay by mutableStateOf(0)
+        private set
+    fun shiftSubtitles(delta: Int) {
+        val uri = documentUri ?: return
+        subtitleDelay = (subtitleDelay + delta).coerceIn(-5000, 5000)
+        decodedAudio.subtitleDelayMs.value = subtitleDelay
+        stereoPrefs.edit().putInt("subtitleDelay:$uri", subtitleDelay).apply()
+    }
     var documentUri by mutableStateOf<String?>(null)
         private set
     val recents = library.recents
@@ -113,6 +137,11 @@ class LocalPlayback @Inject constructor(
             .setTrackTypeDisabled(type, group == null && type == C.TRACK_TYPE_TEXT)
         if (group != null) parameters.setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, index))
         player.trackSelectionParameters = parameters.build()
+        if (group != null && player.playerError != null) {
+            error = null
+            player.prepare()
+            player.play()
+        }
         if (type == C.TRACK_TYPE_TEXT) cues = emptyList()
         documentUri?.let { key ->
             stereoPrefs.edit().putString("track:$type:$key", group?.let { trackKey(it, index) }).apply()
@@ -159,6 +188,7 @@ class LocalPlayback @Inject constructor(
         private set
 
     init {
+        decodedAudio.nightListening.value = nightListening
         player.addListener(object : Player.Listener {
             override fun onVideoSizeChanged(videoSize: VideoSize) {
                 if (videoSize.width > 0 && videoSize.height > 0) {
@@ -174,7 +204,7 @@ class LocalPlayback @Inject constructor(
                     else -> if (documentUri?.startsWith("aura-mac:") == true &&
                         exception.errorCode in PlaybackException.ERROR_CODE_IO_UNSPECIFIED..PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE) {
                         app.getString(R.string.error_mac_stream)
-                    } else app.getString(R.string.error_playback)
+                    } else app.getString(R.string.error_playback) + " · " + exception.errorCodeName
                 }
             }
 
@@ -209,12 +239,60 @@ class LocalPlayback @Inject constructor(
         })
     }
 
-    fun open(uri: Uri) = openVideo(uri, sharedTitle = null)
+    private var selection: Job? = null
+    private var remainingEpisodes = emptyList<RecentVideo>()
+    var nextEpisode by mutableStateOf<RecentVideo?>(null)
+        private set
+    var nextDismissed by mutableStateOf(false)
+        private set
 
-    fun openShared(uri: Uri, title: String) = openVideo(uri, sharedTitle = title)
+    fun dismissNext(stop: Boolean) {
+        nextDismissed = true
+        if (stop) { remainingEpisodes = emptyList(); nextEpisode = null }
+    }
+
+    fun playNext() {
+        val next = remainingEpisodes.firstOrNull() ?: return
+        remainingEpisodes = remainingEpisodes.drop(1)
+        openVideo(Uri.parse(next.uri), next.title)
+    }
+
+    fun open(uri: Uri) {
+        selection?.cancel()
+        remainingEpisodes = emptyList()
+        openVideo(uri, sharedTitle = null)
+    }
+
+    suspend fun folder(tree: Uri) = library.folder(tree)
+
+    fun openSelection(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        open(uris.first())
+        if (uris.size == 1) return
+        val revision = openSequence
+        selection = viewModelScope.launch {
+            val files = withContext(Dispatchers.IO) { uris.map { uri ->
+                val name = runCatching { app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME),
+                    null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null } }.getOrNull()
+                RecentVideo(uri.toString(), name ?: uri.lastPathSegment.orEmpty())
+            } }
+            if (revision == openSequence) {
+                remainingEpisodes = followingEpisodes(files.first(), files)
+                nextEpisode = remainingEpisodes.firstOrNull()
+            }
+        }
+    }
+
+    fun openShared(uri: Uri, title: String, siblings: List<RecentVideo> = emptyList()) {
+        selection?.cancel()
+        remainingEpisodes = followingEpisodes(RecentVideo(uri.toString(), title), siblings)
+        openVideo(uri, sharedTitle = title)
+    }
 
     private fun openVideo(uri: Uri, sharedTitle: String?) {
         openSequence++
+        nextDismissed = false
+        nextEpisode = remainingEpisodes.firstOrNull()
         tracks = Tracks.EMPTY
         cues = emptyList()
         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
@@ -222,11 +300,14 @@ class LocalPlayback @Inject constructor(
             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()
         val key = uri.normalizeScheme().toString()
         documentUri = key
+        subtitleDelay = stereoPrefs.getInt("subtitleDelay:$key", 0)
+        decodedAudio.subtitleDelayMs.value = subtitleDelay
         stereoChoice = StereoLayout.entries.find { it.name == stereoPrefs.getString(key, null) } ?: StereoLayout.AUTO
         taggedSbs = false
         pixelAspect = 1f
         titleLookup?.cancel()
         title = sharedTitle ?: app.getString(R.string.untitled_video)
+        if (sharedTitle != null && uri.scheme == "content") library.remember(uri, sharedTitle)
         if (sharedTitle == null) {
             library.remember(uri, uri.lastPathSegment?.substringAfterLast('/') ?: title.orEmpty())
             titleLookup = viewModelScope.launch {

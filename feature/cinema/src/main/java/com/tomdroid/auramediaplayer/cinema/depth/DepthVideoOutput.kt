@@ -44,6 +44,21 @@ internal fun DepthVideoOutput(
     val generated = enabled && !sourceIsStereo
     var bridge by remember(screen) { mutableStateOf<StereoVideoBridge?>(null) }
 
+    LaunchedEffect(bridge, playback.documentUri, playback.audioRevision, playback.playing, model) {
+        val renderer = bridge ?: return@LaunchedEffect
+        val uri = playback.documentUri?.let(android.net.Uri::parse)?.takeIf { it.isLocalMovie() } ?: return@LaunchedEffect
+        if (!playback.playing) return@LaunchedEffect
+        try {
+            LocalCutPreview(context.applicationContext, uri, model, aspect).use { worker ->
+                while (true) {
+                    worker.next(playback.audioPosition)?.let { renderer.offerPreview(it, playback.audioPosition) }
+                    kotlinx.coroutines.delay(320)
+                }
+            }
+        } catch (cancel: CancellationException) { throw cancel }
+        catch (error: Exception) { Log.i("CinemaDepth", "Local depth preview unavailable", error) }
+    }
+
     LaunchedEffect(bridge, compareIn2d, synthesis, playback.playing) {
         bridge?.setPresentation(compareIn2d, paused = !playback.playing, synthesis = synthesis)
     }

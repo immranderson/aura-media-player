@@ -146,10 +146,19 @@ internal class CinemaOverlay(
         Log.w(TAG, "Using toolbar playback button", it)
     }.getOrDefault(false)
 
+    private var showsPause = false
+    private val aimedAtPlay = mutableSetOf<InputEvent.Pointer>()
+    fun highlightPlayback(pointer: InputEvent.Pointer, aimed: Boolean) {
+        val wasActive = aimedAtPlay.isNotEmpty()
+        if (aimed) aimedAtPlay.add(pointer) else aimedAtPlay.remove(pointer)
+        if (wasActive != aimedAtPlay.isNotEmpty()) centerButton?.let { paintPlayback(it, showsPause, !wasActive) }
+    }
+
     fun updateCenterButton(pause: Boolean, description: String) {
         val node = centerButton ?: return
         node.contentDescription = description
-        paintPlayback(node, pause)
+        showsPause = pause
+        paintPlayback(node, pause, aimedAtPlay.isNotEmpty())
     }
 
     fun detachCenterButton() {
@@ -330,6 +339,10 @@ internal class CinemaOverlay(
     fun updateGrips() {
         val buttonVisible = centerButton != null && !expandedControls && videoVisible && (controlsVisible && !isGrabbing() || playbackCaptured())
         if (buttonVisible != centerVisible) {
+            if (!buttonVisible && aimedAtPlay.isNotEmpty()) {
+                aimedAtPlay.clear()
+                centerButton?.let { paintPlayback(it, showsPause, false) }
+            }
             centerVisible = buttonVisible
             centerButton?.setEnabled(buttonVisible)
         }
@@ -351,7 +364,7 @@ internal class CinemaOverlay(
         if (native.width <= 0f || native.height <= 0f) return
         val recoveredPose = recoveredControlsPose
         val widthLimit = if (recoveredPose != null) .95f else geometry.width * .84f
-        val heightLimit = if (expandedControls || recoveredPose != null) .65f else geometry.chordHeight * .34f
+        val heightLimit = if (expandedControls || recoveredPose != null) .65f else geometry.chordHeight * .49f
         val factor = minOf(widthLimit / native.width, heightLimit / native.height, .95f / native.width)
         val size = FloatSize2d(native.width * factor, native.height * factor)
         controlSize = size

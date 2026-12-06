@@ -19,6 +19,28 @@ class VideoLibrary @Inject constructor(@ApplicationContext private val context: 
     private val mutableRecents = MutableStateFlow(load())
     val recents = mutableRecents.asStateFlow()
 
+    suspend fun folder(tree: Uri): List<RecentVideo> = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val resolver = context.contentResolver
+        resolver.takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        val id = android.provider.DocumentsContract.getTreeDocumentId(tree)
+        val children = android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(tree, id)
+        val columns = arrayOf(android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME, android.provider.DocumentsContract.Document.COLUMN_MIME_TYPE)
+        val items = mutableListOf<RecentVideo>()
+        resolver.query(children, columns, null, null, null)?.use { cursor ->
+            while (cursor.moveToNext()) {
+                val title = cursor.getString(1) ?: continue
+                val mime = cursor.getString(2).orEmpty()
+                if (mime.startsWith("video/") || mime != android.provider.DocumentsContract.Document.MIME_TYPE_DIR &&
+                    title.substringAfterLast('.').lowercase() in setOf("mkv","avi","mp4","mov","webm","m4v","ts")) {
+                    val uri = android.provider.DocumentsContract.buildDocumentUriUsingTree(tree, cursor.getString(0))
+                    items.add(RecentVideo(uri.toString(), title))
+                }
+            }
+        }
+        items.sortedBy { it.title.lowercase() }
+    }
+
     private fun load(): List<RecentVideo> = runCatching {
         val array = JSONArray(store.getString("recents", "[]"))
         List(array.length()) { index ->

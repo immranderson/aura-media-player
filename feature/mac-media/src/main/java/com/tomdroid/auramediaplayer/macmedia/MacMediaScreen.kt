@@ -25,6 +25,12 @@ internal fun MacMediaScreen(
     onScan: () -> Unit,
     onIntent: (MacMediaIntent) -> Unit,
     onItem: (MacItem) -> Unit,
+    downloads: List<SavedMovie> = emptyList(),
+    downloadStatus: String? = null,
+    onSave: (MacItem) -> Unit = {},
+    onRemove: (SavedMovie) -> Unit = {},
+    onSaved: (SavedMovie) -> Unit = {},
+    isSaved: (MacItem) -> Boolean = { false },
 ) {
     Surface(Modifier.fillMaxSize()) {
         Column(Modifier.safeDrawingPadding().padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -32,13 +38,28 @@ internal fun MacMediaScreen(
                 Text("Mac media", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
                 TextButton(onClick = onBack) { Text(if (state.canGoUp) "Up" else "Back") }
             }
+            var offline by remember { mutableStateOf(false) }
+            FilterChip(selected = offline, onClick = { offline = !offline }, label = { Text("On Aura · ${downloads.size}") })
+            downloadStatus?.let { Text(it) }
+            if (offline) {
+                if (downloads.isEmpty()) Text("Choose Save on a movie in a shared Mac folder.")
+                LazyColumn {
+                    items(downloads, key = { it.uri }) { movie ->
+                        Row {
+                            TextButton(modifier = Modifier.weight(1f), onClick = { onSaved(movie) }) { Text(movie.title) }
+                            TextButton(onClick = { onRemove(movie) }) { Text("Remove") }
+                        }
+                    }
+                }
+                return@Column
+            }
             if (state.busy || scanning) LinearProgressIndicator(Modifier.fillMaxWidth())
             val message = notice ?: state.error
             message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             if (state.mac == null) {
                 PairingContent(state, nearby, localAccess, scanning, onFindMacs, onScan, onIntent)
             } else {
-                SharedFolderContent(state, showEmpty = message == null, onIntent, onItem)
+                SharedFolderContent(state, showEmpty = message == null, onIntent, onItem, onSave, isSaved)
             }
         }
     }
@@ -96,6 +117,8 @@ private fun SharedFolderContent(
     showEmpty: Boolean,
     onIntent: (MacMediaIntent) -> Unit,
     onItem: (MacItem) -> Unit,
+    onSave: (MacItem) -> Unit,
+    isSaved: (MacItem) -> Boolean,
 ) {
     Text(state.mac.orEmpty(), style = MaterialTheme.typography.titleMedium)
     Text((listOfNotNull(state.folder) + state.path).joinToString(" / "))
@@ -106,13 +129,22 @@ private fun SharedFolderContent(
     if (state.items.isEmpty() && !state.busy && showEmpty) Text("No supported media in this folder.")
     LazyColumn {
         items(state.items, key = { it.shareId ?: it.name }) { item ->
-            TextButton(modifier = Modifier.fillMaxWidth(), enabled = !state.busy, onClick = { onItem(item) }) {
+            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            TextButton(modifier = Modifier.weight(1f), enabled = !state.busy, onClick = { onItem(item) }) {
                 Text(item.name, Modifier.weight(1f))
                 Text(when (item.kind) {
                     MacItemKind.FOLDER -> "Folder"
                     MacItemKind.VIDEO -> "Video"
                     MacItemKind.AUDIO -> "Audio"
                 })
+            }
+            if (item.kind == MacItemKind.VIDEO) {
+                val saved = isSaved(item)
+                val size = if (item.bytes >= 0) " · ${(item.bytes + 1048575) / 1048576} MiB" else ""
+                TextButton(enabled = !saved && !state.busy, onClick = { onSave(item) }) {
+                    Text(if (saved) "On Aura" else "Save$size")
+                }
+            }
             }
         }
     }

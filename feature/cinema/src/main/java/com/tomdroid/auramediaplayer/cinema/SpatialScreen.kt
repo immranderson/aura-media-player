@@ -247,7 +247,7 @@ internal class SpatialScreen(
         overlay.showVideo(visible)
     }
 
-    fun setCaptions(cues: List<androidx.media3.common.text.Cue>) = picture.setCaptions(cues, geometry, viewDistance)
+    fun setCaptions(style: com.tomdroid.auramediaplayer.playback.CaptionStyle, cues: List<androidx.media3.common.text.Cue>) = picture.setCaptions(style, cues, geometry, viewDistance)
     fun setStereo(layout: StereoLayout) = picture.setStereo(layout)
 
     internal val centerButton get() = overlay.centerButton
@@ -339,6 +339,14 @@ internal class SpatialScreen(
         updateShape()
     }
 
+    internal val roomSession get() = session
+    fun placeRoom(origin: Pose) {
+        recenterPending = false
+        cancelNativePinches()
+        placeAt(origin)
+        root.setEnabled(true)
+    }
+    fun roomCenter(): Pose = lastHead?.let(::centeredCinemaPose) ?: scene.mainPanelEntity.getPose(Space.ACTIVITY)
     override fun pose(): Pose = root.getPose(Space.ACTIVITY)
 
     override fun localContact(eye: Vector3, hand: Vector3, region: GrabRegion): Vector3? {

@@ -15,6 +15,11 @@ internal class MusicRepository @Inject constructor(
     @ApplicationContext private val context: Context,
     private val store: PlaylistStore,
 ) {
+    private val visualPrefs = context.getSharedPreferences("music_visuals", Context.MODE_PRIVATE)
+    var intensity: MotionIntensity
+        get() = MotionIntensity.entries.firstOrNull { it.name == visualPrefs.getString("motion", null) } ?: MotionIntensity.Standard
+        set(value) { visualPrefs.edit().putString("motion", value.name).apply() }
+
     fun playlists() = store.read()
     val selectedPlaylist get() = store.selected
     fun save(playlists: List<Playlist>, selectedId: String) = store.save(playlists, selectedId)

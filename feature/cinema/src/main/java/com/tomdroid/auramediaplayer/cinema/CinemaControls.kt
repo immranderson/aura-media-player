@@ -57,9 +57,10 @@ internal fun PlaybackBar(
     onToggleDepth: (() -> Unit)?,
     seekBar: @Composable (Modifier) -> Unit,
     playButton: @Composable () -> Unit,
+    skips: @Composable () -> Unit = {},
 ) {
-    Column(Modifier.height(130.dp).fillMaxWidth()) {
-        seekBar(Modifier.fillMaxWidth().height(80.dp))
+    Column(Modifier.height(218.dp).fillMaxWidth()) {
+        seekBar(Modifier.fillMaxWidth().height(98.dp))
         HorizontalDivider()
         Row(
             Modifier.weight(1.15f).fillMaxWidth(),
@@ -67,12 +68,16 @@ internal fun PlaybackBar(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             playButton()
+            skips()
+            DepthToggleButton(showing3d, onToggleDepth)
+            TrackButtons(onTracks)
+        }
+        Row(Modifier.fillMaxWidth().height(58.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceEvenly) {
             HintIconButton(if (following) "Stop following" else stringResource(R.string.follow),
                 R.drawable.ic_follow, onFollow, placementEnabled)
             HintIconButton(stringResource(R.string.center_screen), R.drawable.ic_center, onCenter, placementEnabled)
-            Spacer(Modifier.weight(1f))
-            DepthToggleButton(showing3d, onToggleDepth)
-            TrackButtons(onTracks)
+
             HintIconButton(stringResource(PlayerR.string.open_video), R.drawable.ic_file, onOpen)
             HintIconButton(stringResource(R.string.more), R.drawable.ic_more, onMore)
             HintIconButton(stringResource(R.string.hide_controls), R.drawable.ic_hide, onHide)
@@ -80,7 +85,7 @@ internal fun PlaybackBar(
     }
 }
 
-@Preview(name = "Cinema playback toolbar", widthDp = 620, heightDp = 138)
+@Preview(name = "Cinema playback toolbar", widthDp = 620, heightDp = 220)
 @Composable
 internal fun CinemaToolbarPreview() {
     AuraMediaPlayerTheme {

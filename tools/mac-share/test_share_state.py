@@ -106,6 +106,8 @@ class ShareStateTest(unittest.TestCase):
                         items = json.loads(fetch('/v1/shares')[1])['items']
                         self.assertEqual([item['name'] for item in items], ['Movies', 'Movies (2)'])
                         second_id = items[1]['id']
+                        listing = json.loads(fetch('/v1/list?share=' + second_id)[1])['items']
+                        self.assertEqual(next(item['bytes'] for item in listing if item['name'] == 'clip.mp4'), 6)
                         self.assertEqual(fetch('/v1/media?path=clip.mp4'), (200, b'first'))
                         self.assertEqual(fetch(f'/v1/media?path=clip.mp4&share={second_id}', Range='bytes=1-3'), (206, b'eco'))
                         nested = urlencode({'path': 'Soundtracks/A & B.mp3', 'share': second_id})

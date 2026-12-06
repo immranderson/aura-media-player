@@ -48,6 +48,12 @@ internal fun MusicScreen(
                     onIntent = onPlayback, modifier = Modifier.weight(1f))
             } else {
                 if (!inSpace && visual != ListeningScene.GARDEN) preview(Modifier.weight(1f).fillMaxWidth())
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Motion")
+                    MotionIntensity.entries.forEach { level ->
+                        FilterChip(level == music.intensity, { onPlayback(MusicIntent.SetIntensity(level)) }, { Text(level.name) })
+                    }
+                }
                 SceneChoices(visual, hasXrSession) { onListening(ListeningIntent.ChooseScene(it)) }
                 if (music.queue.isEmpty()) {
                     TextButton(onClick = onAddSongs, enabled = !music.importing) { Text("Add music") }

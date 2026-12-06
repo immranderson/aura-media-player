@@ -64,12 +64,12 @@ internal class VisualMotion {
 internal class VisualClock {
     private var previous = Long.MIN_VALUE
     private var wasRunning = false
-    private var elapsed = 0L
+    private var elapsed = 0.0
 
-    fun advance(now: Long, running: Boolean): Long {
-        if (running && wasRunning) elapsed += (now - previous).coerceIn(0L, 100L)
+    fun advance(now: Long, running: Boolean, speed: Float = 1f): Long {
+        if (running && wasRunning) elapsed += (now - previous).coerceIn(0L, 100L) * speed.toDouble()
         previous = now
         wasRunning = running
-        return elapsed
+        return elapsed.toLong()
     }
 }

@@ -57,6 +57,7 @@ fun MusicPlayer(
         music.accept(MusicIntent.AddSongs(importTarget, uris))
     }
     LaunchedEffect(session) {
+        listening.restoreRoom()
         listening.accept(ListeningIntent.Attach(musicState.selected.songs.isNotEmpty() || sharedTrack != null, space))
     }
     LaunchedEffect(sharedTrack) {

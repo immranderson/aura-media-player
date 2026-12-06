@@ -1,5 +1,6 @@
 package com.tomdroid.auramediaplayer.cinema
 
+import com.tomdroid.auramediaplayer.playerui.applyCaptionStyle
 import android.graphics.Color
 import android.graphics.PorterDuff
 import android.view.View
@@ -26,6 +27,11 @@ internal class CaptionLayer(session: Session, parent: Entity) {
     private var pixels: IntSize2d? = null
 
     init { node.setEnabled(false) }
+
+    fun style(value: com.tomdroid.auramediaplayer.playback.CaptionStyle) {
+        view.applyCaptionStyle(value)
+        drawn = null
+    }
 
     fun layout(width: Float, height: Float, depth: Float, cues: List<Cue>) {
         val bounds = FloatSize2d(width, height)

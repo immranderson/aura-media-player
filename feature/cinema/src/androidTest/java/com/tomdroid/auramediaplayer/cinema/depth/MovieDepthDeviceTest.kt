@@ -13,6 +13,8 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.tomdroid.auramediaplayer.cinema.DepthModel
 import java.nio.ByteBuffer
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
@@ -126,6 +128,7 @@ class MovieDepthDeviceTest {
             coroutineScope {
                 val renderer = StereoVideoBridge(instrumentation.targetContext, this, output.surface, 3840, 1080)
                 val player = MediaPlayer()
+                var preview: kotlinx.coroutines.Job? = null
                 try {
                     val surface = withTimeout(7000L) { renderer.start() }
                     player.setDataSource(file.absolutePath)
@@ -133,6 +136,20 @@ class MovieDepthDeviceTest {
                     player.setVolume(0f, 0f)
                     player.prepare()
                     player.start()
+                    val enablePreview = InstrumentationRegistry.getArguments().getString("cutPreview") == "true"
+                    var candidates = 0
+                    if (enablePreview) preview = launch {
+                        LocalCutPreview(instrumentation.targetContext, android.net.Uri.fromFile(file),
+                            DepthModel.ZIP_DEPTH, 16f / 9f).use { worker ->
+                            while (true) {
+                                worker.next(player.currentPosition.toLong())?.let {
+                                    candidates++
+                                    renderer.offerPreview(it, player.currentPosition.toLong())
+                                }
+                                kotlinx.coroutines.delay(320)
+                            }
+                        }
+                    }
                     val start = SystemClock.uptimeMillis()
                     var sampled = 0
                     while (SystemClock.uptimeMillis() - start < 17_000L) {
@@ -144,8 +161,11 @@ class MovieDepthDeviceTest {
                         }
                         kotlinx.coroutines.delay(5)
                     }
+                    android.util.Log.i("AuraMovieTest", "frames=$sampled durationMs=${SystemClock.uptimeMillis()-start-3000} preview=$enablePreview candidates=$candidates")
+                    if (enablePreview) assertTrue("An upcoming keyframe produced a depth candidate", candidates > 0)
                     assertTrue("Collected $sampled stereo frames in the steady playback window", sampled >= 700)
                 } finally {
+                    preview?.cancelAndJoin()
                     player.release()
                     renderer.close()
                 }

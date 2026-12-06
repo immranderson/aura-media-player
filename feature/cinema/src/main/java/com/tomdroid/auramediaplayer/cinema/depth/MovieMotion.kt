@@ -19,6 +19,17 @@ internal class MovieMotion {
         val cut: Boolean = false,
         private val pixels: IntArray = IntArray(0),
     ) {
+        fun matchesPreview(reference: Frame): Boolean {
+            if (pixels.size != WIDTH * HEIGHT || reference.pixels.size != pixels.size) return false
+            var difference = 0L
+            for (i in pixels.indices step 3) {
+                val a = pixels[i]
+                val b = reference.pixels[i]
+                difference += abs((a shr 16) - (b shr 16)) + abs((a shr 8 and 255) - (b shr 8 and 255)) + abs((a and 255) - (b and 255))
+            }
+            return difference < ((pixels.size + 2) / 3) * 3 * 12
+        }
+
         fun patchError(reference: Frame, centerX: Int, centerY: Int, dx: Int, dy: Int): Float {
             var error = 0
             var count = 0

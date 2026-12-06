@@ -396,7 +396,7 @@ class Handler(BaseHTTPRequestHandler):
                         elif entry.is_file(follow_symlinks=False):
                             match = MEDIA.get(Path(entry.name).suffix.lower())
                             if match:
-                                entries.append({"name": entry.name, "kind": match[0]})
+                                entries.append({"name": entry.name, "kind": match[0], "bytes": entry.stat(follow_symlinks=False).st_size})
                     except OSError:
                         continue
         finally:

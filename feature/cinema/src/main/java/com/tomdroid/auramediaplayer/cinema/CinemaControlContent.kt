@@ -49,6 +49,7 @@ internal fun CinemaControlContent(
     movie: CinemaMovie?,
     state: CinemaState,
     configuration: CinemaConfiguration,
+    roomSetups: RoomSetupViewModel,
     controls: CinemaPanelControls,
     navigation: CinemaPanelNavigation,
     permissions: CinemaPermissionActions,
@@ -112,7 +113,12 @@ internal fun CinemaControlContent(
                     onToggleDepth = toggleDepth.takeIf { controls.canToggleDepth },
                     seekBar = { SeekBar(playback, it, largeTarget = true) },
                     playButton = { PlaybackButton(playback) },
+                    skips = {
+                        TextButton(enabled = playback.seekable, onClick = { playback.seekTo(playback.audioPosition - 10000) }) { Text("−10 s") }
+                        TextButton(enabled = playback.seekable, onClick = { playback.seekTo(playback.audioPosition + 10000) }) { Text("+10 s") }
+                    },
                 )
+                com.tomdroid.auramediaplayer.playerui.UpcomingEpisode(playback)
                 if (!permissions.handsAllowed) {
                     WristRotationPermission(permissions.requestHands)
                 } else if (status != null) {
@@ -141,6 +147,7 @@ internal fun CinemaControlContent(
                             onHomeSpace = navigation.requestHomeSpace,
                         )
                     } else {
+                        com.tomdroid.auramediaplayer.playerui.OpenSeriesFolder(playback)
                         navigation.openMac?.let { TextButton(onClick = it) { Text("Mac media") } }
                         navigation.openPhotos?.let { TextButton(onClick = it) { Text(stringResource(PlayerR.string.open_photos)) } }
                         DepthOptions(configuration.generatedDepth, controls.depthStrength, playback.stereo.sideBySide, controls.depthStatus, onEnabled = {
@@ -152,6 +159,7 @@ internal fun CinemaControlContent(
                             }, model = configuration.depthModel, onModel = {
                                 if (movie != null) send(Intent.SelectDepthModel(movie, it))
                             })
+                        RoomSetupControls(currentScreen, roomSetups) { send(CinemaSetting.Follow(false)); applyLayout(it) }
                         CinemaPresetOptions(
                             currentScreen.controls(), state.presets, configuration.audio, configuration.placement?.profile,
                             onAudio = { if (movie != null) send(Intent.SetAudio(movie, it)) },

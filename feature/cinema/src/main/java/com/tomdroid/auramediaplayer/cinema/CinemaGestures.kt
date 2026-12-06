@@ -416,6 +416,8 @@ internal class CinemaGestures(
             }
             InputEvent.Action.CANCEL -> hovering.remove(event.pointerType)
         }
+        if (event.action == InputEvent.Action.HOVER_EXIT || event.action == InputEvent.Action.CANCEL)
+            overlay.highlightPlayback(event.pointerType, false)
         nativePointerAt[event.pointerType] = now
         val reported = when (event.action) {
             InputEvent.Action.HOVER_EXIT, InputEvent.Action.CANCEL -> null
@@ -469,6 +471,8 @@ internal class CinemaGestures(
             handle ?: overlay.handles.hit(localOrigin, localRay, previous)?.takeIf { overlay.isHandleMounted(it) }
         } else null
         val onPlay = overlay.centerVisible && overlay.controlsInteractive && overlay.hitsCenter(localOrigin, localRay)
+        if (event.action == InputEvent.Action.HOVER_ENTER || event.action == InputEvent.Action.HOVER_MOVE)
+            overlay.highlightPlayback(event.pointerType, onPlay)
         if (playPointer == event.pointerType) {
             when (event.action) {
                 InputEvent.Action.UP -> {

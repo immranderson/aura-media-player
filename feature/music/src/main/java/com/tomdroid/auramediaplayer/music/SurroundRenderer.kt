@@ -61,7 +61,7 @@ internal suspend fun renderSurround(
                 val zoomChanged = zoomLog != beforeZoom
                 previousFrameTime = frameNanos
                 val playingChanged = audio.playing != previous?.audio?.playing
-                val visualTime = clock.advance(frameNanos / 1_000_000L, !hold && (audio.playing || audio.idle))
+                val visualTime = clock.advance(frameNanos / 1_000_000L, !hold && (audio.playing || audio.idle), audio.intensity.speed)
                 val animating = !hold && (audio.playing || audio.idle || painter.settling || position != previousPosition || playingChanged)
                 if (sceneChanged || playingChanged || sample.controls != previous?.controls) {
                     timing = if (measureFrames && audio.playing && !hold) ListeningFrameStats(scene, sample.controls) else null

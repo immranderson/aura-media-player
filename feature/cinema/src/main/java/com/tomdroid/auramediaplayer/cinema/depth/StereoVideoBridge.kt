@@ -124,7 +124,8 @@ internal class StereoVideoBridge(
                     val depth = model.estimate(sample.rgba, sample.generation, sample.capturedAt, fit)
                     val elapsed = SystemClock.uptimeMillis() - start
                     handler.post {
-                        val accepted = sample.generation == generation && !stopped && depth != null
+                        val accepted = sample.generation == generation && !stopped && depth != null &&
+                            (!paused || sample.motion === lastMotion)
                         metrics.estimate(elapsed, accepted, SystemClock.uptimeMillis())
                         if (accepted) {
                             try {
@@ -142,7 +143,7 @@ internal class StereoVideoBridge(
                             }
                         }
                         inFlight = false
-                        if (!stopped && sample.generation != generation) {
+                        if (!stopped && (sample.generation != generation || paused && sample.motion !== lastMotion)) {
                             // The decoder has kept advancing during the old inference. Sample
                             // the latest latched frame of the new shot as soon as the worker is free.
                             lastMotion?.let { captureDepth(it, lastDecodedAt) }
@@ -187,7 +188,12 @@ internal class StereoVideoBridge(
     fun setPresentation(flat: Boolean, paused: Boolean, synthesis: DepthSynthesis = DepthSynthesis.EDGE_AWARE) {
         handler.post {
             if (stopped) return@post
+            val justPaused = paused && !this.paused
             this.paused = paused
+            if (paused) preview = null
+            if (justPaused && !inFlight && currentMap?.motion !== lastMotion) {
+                lastMotion?.let { captureDepth(it, lastDecodedAt) }
+            }
             presentation = Presentation(flat, synthesis)
             if (paused && lastDrawnPresentation != presentation) redraw()
         }
@@ -204,10 +210,22 @@ internal class StereoVideoBridge(
 
     fun resetDepth() {
         handler.post {
+            preview = null
             motion.reset()
             lastMotion = null
             metrics.seek()
             invalidateDepth()
+        }
+    }
+
+    private var preview: PreviewDepth? = null
+    private var previewExpires = 0L
+    fun offerPreview(value: PreviewDepth, position: Long) {
+        handler.post {
+            if (!stopped && value.timeMs - position in -120..1200) {
+                preview = value
+                previewExpires = SystemClock.uptimeMillis() + value.timeMs - position + 180
+            }
         }
     }
 
@@ -357,6 +375,12 @@ internal class StereoVideoBridge(
         if (movieFrame.cut) {
             metrics.cut(start)
             invalidateDepth()
+            val candidate = preview
+            preview = null
+            if (candidate != null && start <= previewExpires && movieFrame.matchesPreview(candidate.reference)) {
+                uploadDepth(candidate.depth, Sample(capturePixels, generation, start, movieFrame))
+                Log.d(TAG, "Matched precomputed cut depth at ${candidate.timeMs} ms")
+            }
         }
 
         lastMotion = movieFrame
@@ -374,7 +398,7 @@ internal class StereoVideoBridge(
         metrics.frame(start, SystemClock.uptimeMillis(), map?.capturedAt?.takeUnless { presentation.flat }, warped)
         firstFrame.complete(Unit)
 
-        if (!inFlight && start - lastCapture >= captureGap) {
+        if (!inFlight && (paused || start - lastCapture >= captureGap)) {
             captureDepth(movieFrame, start)
         }
     }

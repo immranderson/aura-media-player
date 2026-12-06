@@ -97,7 +97,11 @@ class MainActivity : ComponentActivity() {
             if (uri != null && enterAfterPicking && !spatial) session?.scene?.requestFullSpace()
             enterAfterPicking = false
         }
-        val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument(), openPickedVideo)
+        val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+            playback.openSelection(uris)
+            if (uris.isNotEmpty() && enterAfterPicking && !spatial) session?.scene?.requestFullSpace()
+            enterAfterPicking = false
+        }
         val photos = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia(), openPickedVideo)
         // Some providers report AVI and MKV files as generic binary documents.
         val openVideo = {
@@ -130,6 +134,7 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        if (!showMac && !showMusic) com.tomdroid.auramediaplayer.playerui.NextEpisodePrompt(playback)
         if (showMac) {
             fun closeMac() {
                 showMac = false
@@ -140,7 +145,7 @@ class MainActivity : ComponentActivity() {
                     playback.pause()
                     showMusic = item.audio
                     if (item.audio) pendingTrack = SharedMusicTrack(item.uri, item.title)
-                    else playback.openShared(item.uri, item.title)
+                    else playback.openShared(item.uri, item.title, item.siblings)
                     closeMac()
                 },
                 onClose = ::closeMac,

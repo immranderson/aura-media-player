@@ -12,6 +12,7 @@ internal data class VisualAudio(
     val idle: Boolean,
     val live: List<TimedAudioFrame>,
     val preview: List<TimedAudioFrame>,
+    val intensity: MotionIntensity = MotionIntensity.Standard,
 ) {
     fun positionAt(frameTime: Long): Long {
         if (!playing) return position

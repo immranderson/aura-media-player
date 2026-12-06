@@ -13,11 +13,48 @@ import kotlinx.coroutines.launch
 @HiltViewModel
 internal class MacMediaViewModel @Inject constructor(
     private val repository: MacMediaRepository,
+    private val offline: OfflineMacMedia,
     discovery: MacDiscovery,
 ) : ViewModel() {
     private val intents = Channel<MacMediaIntent>(Channel.UNLIMITED)
     private val mutableState = MutableStateFlow(rootState())
     val state = mutableState.asStateFlow()
+    val downloads = offline.saved
+    private val jobs = Channel<Pair<SavedMovie, Boolean>>(Channel.UNLIMITED)
+    private val status = MutableStateFlow<String?>(null)
+    val downloadStatus = status.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            for ((movie, remove) in jobs) {
+                try {
+                    if (remove) offline.remove(movie) else {
+                        status.value = "Saving ${movie.title}…"
+                        offline.download(movie) { bytes, total ->
+                            val size = if (total > 0) " / ${(total + 1048575) / 1048576}" else ""
+                            status.value = "Saving ${movie.title} · ${bytes / 1048576}$size MiB"
+                        }
+                    }
+                    status.value = null
+                } catch (cancel: CancellationException) { throw cancel }
+                catch (e: Exception) { status.value = "Download: ${e.localizedMessage}" }
+            }
+        }
+    }
+
+    fun saved(item: MacItem): Boolean {
+        val current = state.value
+        val uri = repository.streamUri(current.path + item.name, current.shareId)?.toString()
+        return downloads.value.any { it.uri == uri }
+    }
+
+    fun save(item: MacItem) {
+        val media = open(item) ?: return
+        jobs.trySend(SavedMovie(media.uri.toString(), media.title) to false)
+    }
+
+    fun remove(movie: SavedMovie) { jobs.trySend(movie to true) }
+
     val nearby = discovery.observe()
 
     init {
@@ -121,7 +158,13 @@ internal class MacMediaViewModel @Inject constructor(
             return null
         }
         return repository.streamUri(current.path + item.name, current.shareId)?.let {
-            SharedMacMedia(it, item.name, item.kind == MacItemKind.AUDIO)
+            SharedMacMedia(it, item.name, item.kind == MacItemKind.AUDIO, current.items.filter { sibling ->
+                sibling.kind == MacItemKind.VIDEO
+            }.mapNotNull { sibling ->
+                repository.streamUri(current.path + sibling.name, current.shareId)?.let { uri ->
+                    com.tomdroid.auramediaplayer.playback.RecentVideo(uri.toString(), sibling.name)
+                }
+            })
         }
     }
 }

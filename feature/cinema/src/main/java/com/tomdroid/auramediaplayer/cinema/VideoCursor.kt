@@ -147,14 +147,14 @@ internal fun paintedOverlay(
 
 internal const val PLAYBACK_RADIUS_FRACTION = 62f / 128f
 
-internal fun paintPlayback(node: SurfaceEntity, pause: Boolean) {
+internal fun paintPlayback(node: SurfaceEntity, pause: Boolean, hovered: Boolean = false) {
     val surface = node.getSurface()
     val canvas = surface.lockCanvas(null)
     try {
         canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
         val ink = Paint(Paint.ANTI_ALIAS_FLAG)
         canvas.scale(canvas.width / 128f, canvas.height / 128f)
-        ink.color = 0x99181818.toInt()
+        ink.color = if (hovered) 0xe6535353.toInt() else 0x99181818.toInt()
         canvas.drawCircle(64f, 64f, 128f * PLAYBACK_RADIUS_FRACTION, ink)
         ink.color = 0xddffffff.toInt()
         if (pause) {

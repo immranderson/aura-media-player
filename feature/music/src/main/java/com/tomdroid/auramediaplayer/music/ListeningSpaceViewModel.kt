@@ -25,10 +25,13 @@ internal class ListeningSpaceViewModel @Inject constructor(
     val state = mutableState.asStateFlow()
     val effects = pendingEffects.receiveAsFlow()
 
+    fun restoreRoom() { layouts.activeRoom()?.let { accept(ListeningIntent.LoadLayout(it)) } }
+
     @MainThread
     fun accept(intent: ListeningIntent) {
         val current = mutableState.value
         val (next, effects) = reduceListening(current, intent)
+        if (next.gardens != current.gardens || next.placements != current.placements) layouts.rememberArrangement(next)
         if (next.layouts != current.layouts) layouts.save(next.layouts)
         if (next.scene != current.scene) layouts.saveScene(next.scene)
         if (next.presentation != current.presentation) savedState["presentation"] = next.presentation

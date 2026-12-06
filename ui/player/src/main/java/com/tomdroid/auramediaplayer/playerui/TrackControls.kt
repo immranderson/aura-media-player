@@ -2,6 +2,9 @@ package com.tomdroid.auramediaplayer.playerui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -27,12 +30,8 @@ import com.tomdroid.auramediaplayer.playback.LocalPlayback
 
 @Composable
 fun TrackButtons(onChoose: (Int) -> Unit) {
-    IconButton(onClick = { onChoose(C.TRACK_TYPE_AUDIO) }) {
-        Icon(painterResource(R.drawable.ic_audio_tracks), stringResource(R.string.audio_tracks))
-    }
-    IconButton(onClick = { onChoose(C.TRACK_TYPE_TEXT) }) {
-        Icon(painterResource(R.drawable.ic_subtitle_tracks), stringResource(R.string.subtitle_tracks))
-    }
+    HintIconButton(stringResource(R.string.audio_tracks), R.drawable.ic_audio_tracks, { onChoose(C.TRACK_TYPE_AUDIO) })
+    HintIconButton(stringResource(R.string.subtitle_tracks), R.drawable.ic_subtitle_tracks, { onChoose(C.TRACK_TYPE_TEXT) })
 }
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
@@ -48,6 +47,20 @@ fun TrackList(playback: LocalPlayback, type: Int, onDone: () -> Unit) {
     }
     HorizontalDivider()
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (audio) FilterChip(selected = playback.nightListening, onClick = playback::toggleNightListening,
+            label = { Text("Night listening · " + if (playback.nightListening) "On" else "Off") })
+        else CaptionSettings(playback)
+        val alternate = groups.firstNotNullOfOrNull { group ->
+            (0 until group.length).firstOrNull { group.isTrackSupported(it) && !group.isTrackSelected(it) }
+                ?.let { group to it }
+        }
+        if (groups.isNotEmpty() && groups.none { it.isSelected }) Text(if (audio) "No audio track is selected." else "Subtitles are off.")
+        if (alternate != null && (audio || playback.error != null)) {
+            val (group, index) = alternate
+            TextButton(onClick = { playback.selectTrack(type, group, index) }) {
+                Text("Try " + names.getTrackName(group.getTrackFormat(index)))
+            }
+        }
         if (groups.isEmpty()) Text(stringResource(R.string.no_tracks), Modifier.padding(vertical = 12.dp))
         else {
             val automatic = if (audio) groups.none { playback.hasTrackOverride(it) }
@@ -61,8 +74,37 @@ fun TrackList(playback: LocalPlayback, type: Int, onDone: () -> Unit) {
                 val description = listOfNotNull(format.label, names.getTrackName(format)).distinct().joinToString(" · ")
                 FilterChip(selected = group.isTrackSelected(index), enabled = group.isTrackSupported(index),
                     onClick = { playback.selectTrack(type, group, index); onDone() },
-                    label = { Text("$ordinal  $description") })
+                    label = { Text(listOfNotNull("$ordinal  $description", format.sampleMimeType,
+                        when (group.getTrackSupport(index)) {
+                            C.FORMAT_HANDLED -> if (group.isTrackSelected(index)) "Selected" else "Available"
+                            C.FORMAT_UNSUPPORTED_DRM -> "Unsupported DRM"
+                            C.FORMAT_EXCEEDS_CAPABILITIES -> "Exceeds decoder capabilities"
+                            else -> "Unsupported format"
+                        }).joinToString(" · ")) })
             }
         }
+    }
+}
+
+@Composable
+private fun CaptionSettings(playback: LocalPlayback) {
+    val style = playback.captionStyle
+    androidx.compose.foundation.layout.Box(
+        Modifier.fillMaxWidth().height(96.dp).background(androidx.compose.ui.graphics.Color.DarkGray)
+    ) {
+        Text("Sample subtitle", Modifier.align(Alignment.BottomCenter).padding(bottom = (96 * style.bottom).dp)
+            .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = style.opacity)),
+            color = androidx.compose.ui.graphics.Color.White, fontSize = (320 * style.size).sp)
+    }
+    Text("Text size")
+    androidx.compose.material3.Slider(style.size, { playback.styleCaptions(style.copy(size = it)) }, valueRange = .035f.. .09f)
+    Text("Background opacity")
+    androidx.compose.material3.Slider(style.opacity, { playback.styleCaptions(style.copy(opacity = it)) })
+    Text("Height above bottom")
+    androidx.compose.material3.Slider(style.bottom, { playback.styleCaptions(style.copy(bottom = it)) }, valueRange = .02f.. .4f)
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        TextButton(onClick = { playback.shiftSubtitles(-100) }) { Text("Earlier") }
+        Text("${playback.subtitleDelay} ms")
+        TextButton(onClick = { playback.shiftSubtitles(100) }) { Text("Later") }
     }
 }

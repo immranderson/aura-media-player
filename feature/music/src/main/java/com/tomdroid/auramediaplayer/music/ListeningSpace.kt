@@ -74,6 +74,8 @@ internal class SpacePainter(private val context: Context) {
     private val paint = Paint()
     private val frontTimes = FloatArray(WAVE_FRONT_LIMIT)
     private val frontStrengths = FloatArray(WAVE_FRONT_LIMIT)
+    private var phraseEnergy = 0f
+    private var baselineEnergy = 0f
     private var previousTime = Long.MIN_VALUE
 
     fun draw(canvas: Canvas, visualTime: Long, frame: AudioFrame, surround: Boolean, scene: ListeningScene,
@@ -94,6 +96,16 @@ internal class SpacePainter(private val context: Context) {
         }
         if (scene == ListeningScene.HELIX || scene == ListeningScene.PRISM || scene == ListeningScene.KALEIDOSCOPE) {
             val tunnel = tunnelShader
+            // Sample the next two seconds of the decoded envelope. Integrate sustained energy
+            // slowly so individual kicks travel along the wall without moving the viewpoint.
+            var future = 0f
+            for (i in 1..8) future += rhythm.wave.height(i * .25f)
+            val target = (.6f * future / 8f + .4f * signal.amplitude.rms).coerceIn(0f, 1f)
+            phraseEnergy += (target - phraseEnergy) * (1f - kotlin.math.exp(-elapsed / 800f))
+            baselineEnergy += (phraseEnergy - baselineEnergy) * (1f - kotlin.math.exp(-elapsed / 9000f))
+            val lift = (phraseEnergy + (phraseEnergy - baselineEnergy) * .65f).coerceIn(0f, 1f)
+            tunnel.setFloatUniform("phraseEnergy", lift)
+            setFronts(tunnel, rhythm)
             tunnel.setFloatUniform("size", canvas.width.toFloat(), canvas.height.toFloat())
             tunnel.setFloatUniform("time", time)
             tunnel.setFloatUniform("zoom", zoom)
@@ -156,7 +168,7 @@ internal fun SpacePreview(music: MusicViewModel, scene: ListeningScene, modifier
                 val position = music.position
                 val playing = music.state.value.playing
                 val scene = selected
-                val time = clock.advance(SystemClock.uptimeMillis(), playing)
+                val time = clock.advance(SystemClock.uptimeMillis(), playing, music.state.value.intensity.speed)
                 val rhythm = music.rhythmAt(position, scene.rhythm ?: RhythmStyle.COMET)
                 painter.draw(canvas, time, music.audioFrame(position), false, scene, rhythm = rhythm)
                 if ((playing || painter.settling) && isShown) postInvalidateOnAnimation()

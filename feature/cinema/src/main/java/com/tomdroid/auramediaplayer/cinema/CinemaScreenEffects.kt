@@ -117,7 +117,7 @@ internal fun CinemaScreenEffects(
         if (state.awaitingCenter) currentScreen?.beginCenter()
         else currentScreen?.cancelCenter()
     }
-    LaunchedEffect(currentScreen, playback.cues) { currentScreen?.setCaptions(playback.cues) }
+    LaunchedEffect(currentScreen, playback.cues, playback.captionStyle) { currentScreen?.setCaptions(playback.captionStyle, playback.cues) }
     LaunchedEffect(currentScreen, playback.stereo, playback.eyeAspect) {
         currentScreen?.setStereo(playback.stereo)
         currentScreen?.setAspectRatio(playback.eyeAspect)

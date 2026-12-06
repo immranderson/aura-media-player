@@ -96,6 +96,12 @@ internal class MacMediaSource(private val repository: MacMediaRepository) : Base
 internal object MacMediaSourceModule {
     @OptIn(UnstableApi::class)
     @Provides @IntoSet
-    fun resolver(repository: MacMediaRepository): PlaybackSourceResolver =
-        PlaybackSourceResolver { uri -> if (uri.scheme == "aura-mac") MacMediaSource(repository) else null }
+    fun resolver(repository: MacMediaRepository, offline: OfflineMacMedia): PlaybackSourceResolver =
+        PlaybackSourceResolver { uri ->
+            if (uri.scheme != "aura-mac") null else offline.local(uri)?.let { file ->
+                androidx.media3.datasource.ResolvingDataSource(androidx.media3.datasource.FileDataSource()) { spec ->
+                    spec.withUri(Uri.fromFile(file))
+                }
+            } ?: MacMediaSource(repository)
+        }
 }

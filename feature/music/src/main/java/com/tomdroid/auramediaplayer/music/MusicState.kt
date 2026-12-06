@@ -4,6 +4,8 @@ import android.net.Uri
 
 data class SharedMusicTrack(val uri: Uri, val title: String)
 
+internal enum class MotionIntensity(val speed: Float) { Calm(.48f), Standard(1f), Energetic(1.35f) }
+
 internal data class MusicState(
     val playlists: List<Playlist>,
     val selectedId: String,
@@ -14,6 +16,7 @@ internal data class MusicState(
     val error: String? = null,
     val seekRevision: Int = 0,
     val importing: Boolean = false,
+    val intensity: MotionIntensity = MotionIntensity.Standard,
     val sharedTrack: Song? = null,
 ) {
     val selected get() = playlists.first { it.id == selectedId }
@@ -21,6 +24,7 @@ internal data class MusicState(
 }
 
 internal sealed interface MusicIntent {
+    data class SetIntensity(val value: MotionIntensity) : MusicIntent
     data class Choose(val id: String) : MusicIntent
     data class Create(val name: String) : MusicIntent
     data class Rename(val name: String) : MusicIntent

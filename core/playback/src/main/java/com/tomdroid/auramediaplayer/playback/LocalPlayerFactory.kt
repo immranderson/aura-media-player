@@ -29,11 +29,25 @@ class LocalPlayerFactory @Inject constructor(
 ) {
     internal fun video(output: DecodedAudio): Player {
         val renderers = object : DefaultRenderersFactory(context) {
+            override fun buildTextRenderers(context: Context, outputListener: androidx.media3.exoplayer.text.TextOutput,
+                outputLooper: android.os.Looper, extensionRendererMode: Int, out: ArrayList<androidx.media3.exoplayer.Renderer>) {
+                val first = out.size
+                super.buildTextRenderers(context, outputListener, outputLooper, extensionRendererMode, out)
+                for (index in first until out.size) out[index] = object : androidx.media3.exoplayer.ForwardingRenderer(out[index]) {
+                    override fun render(positionUs: Long, elapsedRealtimeUs: Long) =
+                        super.render(positionUs - output.subtitleDelayMs.value * 1000L, elapsedRealtimeUs)
+                }
+            }
+
             override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioOutputPlaybackParams: Boolean): AudioSink {
                 return object : ForwardingAudioSink(DefaultAudioSink.Builder(context).setEnableFloatOutput(false).build()) {
                     private var format: Format? = null
                     private var offsetUs = 0L
                     private var pending: ByteBuffer? = null
+
+                    private val compressor = NightListening()
+                    private var processed: ByteBuffer? = null
+                    private var useProcessed = false
 
                     override fun supportsFormat(format: Format) = format.sampleMimeType == MimeTypes.AUDIO_RAW &&
                         super.supportsFormat(format)
@@ -56,13 +70,25 @@ class LocalPlayerFactory @Inject constructor(
 
                     override fun handleBuffer(buffer: ByteBuffer, presentationTimeUs: Long, encodedAccessUnitCount: Int): Boolean {
                         if (pending !== buffer) {
+                            useProcessed = false
                             format?.takeIf { it.pcmEncoding == C.ENCODING_PCM_16BIT && it.sampleRate > 0 && it.channelCount > 0 }?.let {
-                                output.input.value?.publishPcm(buffer, output.epoch.value,
+                                useProcessed = output.nightListening.value
+                                if (useProcessed) {
+                                    val target = processed?.takeIf { copy -> copy.capacity() >= buffer.remaining() }
+                                        ?: ByteBuffer.allocateDirect(buffer.remaining()).order(java.nio.ByteOrder.nativeOrder())
+                                    processed = target
+                                    target.clear()
+                                    compressor.process(buffer, target, it.channelCount, it.sampleRate)
+                                    target.flip()
+                                }
+                                output.input.value?.publishPcm(if (useProcessed) checkNotNull(processed) else buffer, output.epoch.value,
                                     (presentationTimeUs - offsetUs) / 1000L, it.sampleRate, it.channelCount)
                             }
                         }
                         pending = buffer
-                        val consumed = super.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
+                        val submitted = if (useProcessed) checkNotNull(processed) else buffer
+                        val consumed = super.handleBuffer(submitted, presentationTimeUs, encodedAccessUnitCount)
+                        if (useProcessed) buffer.position(buffer.limit() - submitted.remaining())
                         if (consumed) pending = null
                         return consumed
                     }
@@ -79,6 +105,7 @@ class LocalPlayerFactory @Inject constructor(
                     }
 
                     private fun invalidate() {
+                        compressor.reset()
                         pending = null
                         output.epoch.value++
                     }

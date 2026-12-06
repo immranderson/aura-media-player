@@ -36,6 +36,7 @@ internal class MusicViewModel @Inject constructor(
     private val player = factory.music(spectrum, spectrum::bufferStartsAt)
     private val initialPlaylists = repository.playlists().ifEmpty { listOf(Playlist.create("My playlist")) }
     private val mutableState = MutableStateFlow(MusicState(
+        intensity = repository.intensity,
         playlists = initialPlaylists,
         selectedId = initialPlaylists.firstOrNull { it.id == repository.selectedPlaylist }?.id ?: initialPlaylists.first().id,
     ))
@@ -84,6 +85,10 @@ internal class MusicViewModel @Inject constructor(
 
     fun accept(intent: MusicIntent) {
         when (intent) {
+            is MusicIntent.SetIntensity -> {
+                repository.intensity = intent.value
+                mutableState.value = mutableState.value.copy(intensity = intent.value)
+            }
             is MusicIntent.Choose -> choose(intent.id)
             is MusicIntent.Create -> create(intent.name)
             is MusicIntent.Rename -> rename(intent.name)
@@ -255,7 +260,7 @@ internal class MusicViewModel @Inject constructor(
             it.request.id == state.currentId && it.request.seekRevision == state.seekRevision
         }?.frames.orEmpty()
         return VisualAudio(position, System.nanoTime(), state.duration, state.playing, state.currentId == null,
-            spectrum.visualHistory(), frames)
+            spectrum.visualHistory(), frames, state.intensity)
     }
 
     fun levels() = audioFrame().levels

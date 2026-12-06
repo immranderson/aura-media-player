@@ -8,6 +8,8 @@ import dagger.hilt.android.scopes.ViewModelScoped
 
 @ViewModelScoped
 class DecodedAudio @Inject constructor() {
+    val nightListening = MutableStateFlow(false)
+    val subtitleDelayMs = MutableStateFlow(0)
     val input = MutableStateFlow<Channel<PcmBlock>?>(null)
     val epoch = MutableStateFlow(0)
 }

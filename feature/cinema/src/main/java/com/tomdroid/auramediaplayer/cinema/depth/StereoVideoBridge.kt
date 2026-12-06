@@ -69,7 +69,11 @@ internal class StereoVideoBridge(
     private val depthTextures = IntArray(2)
     private var captureTexture = 0
     private var motionTexture = 0
-    private val framebuffers = IntArray(2)
+    private var alignedDepthTexture = 0
+    private val localTextures = IntArray(2)
+    private val textures = IntArray(8)
+    private val framebuffers = IntArray(3)
+    private val localMotion = Array(2) { LocalDepthMotion() }
     private val motion = MovieMotion()
     private val thumbnail = ByteBuffer.allocateDirect(MovieMotion.WIDTH * MovieMotion.HEIGHT * 4)
     private var confidence = 0f
@@ -109,7 +113,7 @@ internal class StereoVideoBridge(
                 modelReady.complete(Unit)
                 for (sample in samples) {
                     val start = SystemClock.uptimeMillis()
-                    val depth = model.estimate(sample.rgba)
+                    val depth = model.estimate(sample.rgba, sample.generation, sample.capturedAt)
                     val elapsed = SystemClock.uptimeMillis() - start
                     handler.post {
                         val accepted = sample.generation == generation && !stopped && depth != null
@@ -234,13 +238,15 @@ internal class StereoVideoBridge(
             "Could not attach stereo output surface"
         }
 
-        val textures = IntArray(5)
         glGenTextures(textures.size, textures, 0)
         videoTexture = textures[0]
         depthTextures[0] = textures[1]
         depthTextures[1] = textures[2]
         captureTexture = textures[3]
         motionTexture = textures[4]
+        alignedDepthTexture = textures[5]
+        localTextures[0] = textures[6]
+        localTextures[1] = textures[7]
 
         glActiveTexture(GL_TEXTURE0)
         configureTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, videoTexture)
@@ -253,6 +259,12 @@ internal class StereoVideoBridge(
         glGenFramebuffers(framebuffers.size, framebuffers, 0)
         configureCapture(framebuffers[0], captureTexture, DEPTH_SIZE, DEPTH_SIZE)
         configureCapture(framebuffers[1], motionTexture, MovieMotion.WIDTH, MovieMotion.HEIGHT)
+        configureCapture(framebuffers[2], alignedDepthTexture, DEPTH_SIZE, DEPTH_SIZE)
+        for (texture in localTextures) {
+            configureTexture(GL_TEXTURE_2D, texture)
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, LocalDepthMotion.COLUMNS, LocalDepthMotion.ROWS,
+                0, GL_RGBA, GL_UNSIGNED_BYTE, null)
+        }
         glBindTexture(GL_TEXTURE_2D, 0)
         glBindFramebuffer(GL_FRAMEBUFFER, 0)
 
@@ -261,6 +273,9 @@ internal class StereoVideoBridge(
         glUniform1i(glGetUniformLocation(program, "movie"), 0)
         glUniform1i(glGetUniformLocation(program, "depth"), 1)
         glUniform1i(glGetUniformLocation(program, "fadingDepth"), 2)
+        glUniform1i(glGetUniformLocation(program, "localMotion"), 3)
+        glUniform1i(glGetUniformLocation(program, "fadingMotion"), 4)
+        glUniform1i(glGetUniformLocation(program, "alignedDepth"), 5)
         depthOffsetUniform = glGetUniformLocation(program, "depthOffset")
         fadingOffsetUniform = glGetUniformLocation(program, "fadingOffset")
         blendUniform = glGetUniformLocation(program, "depthBlend")
@@ -323,10 +338,8 @@ internal class StereoVideoBridge(
         if (map != null) {
             val age = start - map.capturedAt
             val freshness = falloff(age.toFloat(), 350f, 620f)
-            // For motion that cannot be explained by a camera pan, reduce disparity until
-            // a new depth map arrives. Fast attenuation and slower recovery avoid depth pulses.
-            val reliability = falloff(movieFrame.residual, 12f, 34f)
-            val target = freshness * reliability
+            // Each patch evaluates its own match. Use the global confidence only for map age.
+            val target = freshness
             val timeConstant = if (target < confidence) 40f else 75f
             confidence += (target - confidence) * (1f - exp(-frameDelta / timeConstant))
         }
@@ -347,25 +360,57 @@ internal class StereoVideoBridge(
     }
 
     private fun submitPicture(movieFrame: MovieMotion.Frame, now: Long, timestamp: Long) {
-        glBindFramebuffer(GL_FRAMEBUFFER, 0)
-        glViewport(0, 0, width, height)
         val map = currentMap
         if (map == null || presentation.flat) {
             glUniform1i(inputUniform, 3)
         } else {
-            val blend = ((now - map.uploadedAt) / 85f).coerceIn(0f, 1f)
-            val fading = fadingMap?.takeIf { blend < 1f }
-            bindDepth(GL_TEXTURE1, map, movieFrame, depthOffsetUniform)
-            fading?.let { bindDepth(GL_TEXTURE2, it, movieFrame, fadingOffsetUniform) }
-            glUniform1f(blendUniform, if (fading == null) 1f else blend * blend * (3f - 2f * blend))
+            reprojectDepth(map, movieFrame, now)
             glUniform1f(strengthUniform, strength * confidence)
             glUniform1i(edgeAwareUniform, if (presentation.synthesis == DepthSynthesis.EDGE_AWARE) 1 else 0)
             glUniform1i(inputUniform, 0)
         }
+        glBindFramebuffer(GL_FRAMEBUFFER, 0)
+        glViewport(0, 0, width, height)
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4)
         EGLExt.eglPresentationTimeANDROID(display, window, timestamp)
         check(EGL14.eglSwapBuffers(display, window)) { "Stereo output stopped accepting frames" }
         lastDrawnPresentation = presentation
+    }
+
+    /** Reproject on the small depth grid once per decoder frame, before either eye samples it. */
+    private fun reprojectDepth(map: DepthMap, movieFrame: MovieMotion.Frame, now: Long) {
+        val blend = ((now - map.uploadedAt) / 100f).coerceIn(0f, 1f)
+        val fading = fadingMap?.takeIf { blend < 1f }
+        bindDepth(GL_TEXTURE1, map, movieFrame, depthOffsetUniform)
+        bindMotion(GL_TEXTURE3, map, movieFrame, now)
+        if (fading != null) {
+            bindDepth(GL_TEXTURE2, fading, movieFrame, fadingOffsetUniform)
+            bindMotion(GL_TEXTURE4, fading, movieFrame, now)
+        } else {
+            // Both samplers must have a complete texture even when the blend skips the older map.
+            glActiveTexture(GL_TEXTURE2)
+            glBindTexture(GL_TEXTURE_2D, map.texture)
+            glActiveTexture(GL_TEXTURE4)
+            glBindTexture(GL_TEXTURE_2D, localTextures[if (map.texture == depthTextures[0]) 0 else 1])
+        }
+        glUniform1f(blendUniform, if (fading == null) 1f else blend * blend * (3f - 2f * blend))
+        glActiveTexture(GL_TEXTURE5)
+        // Keep the sampler complete while ensuring it does not reference the render target.
+        glBindTexture(GL_TEXTURE_2D, map.texture)
+        glBindFramebuffer(GL_FRAMEBUFFER, framebuffers[2])
+        glViewport(0, 0, DEPTH_SIZE, DEPTH_SIZE)
+        glUniform1i(inputUniform, 4)
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4)
+        glBindFramebuffer(GL_FRAMEBUFFER, 0)
+        glBindTexture(GL_TEXTURE_2D, alignedDepthTexture)
+    }
+
+    private fun bindMotion(unit: Int, map: DepthMap, frame: MovieMotion.Frame, now: Long) {
+        val slot = if (map.texture == depthTextures[0]) 0 else 1
+        glActiveTexture(unit)
+        glBindTexture(GL_TEXTURE_2D, localTextures[slot])
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, LocalDepthMotion.COLUMNS, LocalDepthMotion.ROWS,
+            GL_RGBA, GL_UNSIGNED_BYTE, localMotion[slot].encode(frame, map.motion, now))
     }
 
     private fun submit(sample: Sample) {
@@ -438,7 +483,7 @@ internal class StereoVideoBridge(
         if (display != EGL14.EGL_NO_DISPLAY) {
             if (window != EGL14.EGL_NO_SURFACE && contextHandle != EGL14.EGL_NO_CONTEXT) {
                 if (program != 0) glDeleteProgram(program)
-                glDeleteTextures(5, intArrayOf(videoTexture, depthTextures[0], depthTextures[1], captureTexture, motionTexture), 0)
+                glDeleteTextures(textures.size, textures, 0)
                 glDeleteFramebuffers(framebuffers.size, framebuffers, 0)
                 EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
             }
@@ -465,6 +510,9 @@ internal class StereoVideoBridge(
             uniform samplerExternalOES movie;
             uniform sampler2D depth;
             uniform sampler2D fadingDepth;
+            uniform sampler2D localMotion;
+            uniform sampler2D fadingMotion;
+            uniform sampler2D alignedDepth;
             uniform vec2 depthOffset;
             uniform vec2 fadingOffset;
             uniform float depthBlend;
@@ -474,17 +522,19 @@ internal class StereoVideoBridge(
             uniform int edgeAware;
             varying vec2 uv;
 
-            float disparity(sampler2D map, vec2 uv, vec2 offset) {
-                vec2 shifted = uv - offset;
+            float disparity(sampler2D map, sampler2D motion, vec2 uv, vec2 offset) {
+                vec3 match = texture2D(motion, uv).rgb;
+                vec2 correction = (match.rg * 255.0 - 128.0) / 127.0 *
+                    vec2(${LocalDepthMotion.SEARCH}.0 / ${MovieMotion.WIDTH}.0,
+                         ${LocalDepthMotion.SEARCH}.0 / ${MovieMotion.HEIGHT}.0);
+                vec2 shifted = uv - offset - correction;
                 vec2 edge = min(shifted, 1.0 - shifted);
                 float validity = smoothstep(0.0, 0.04, min(edge.x, edge.y));
-                return (texture2D(map, shifted).r - 0.42) * validity;
+                return (texture2D(map, shifted).r - 0.42) * validity * match.b;
             }
 
             float movieDepth(vec2 uv) {
-                float current = disparity(depth, uv, depthOffset);
-                if (depthBlend >= 1.0) return current;
-                return mix(disparity(fadingDepth, uv, fadingOffset), current, depthBlend);
+                return texture2D(alignedDepth, uv).r - 0.42;
             }
 
             vec3 colorAt(vec2 uv) {
@@ -493,6 +543,12 @@ internal class StereoVideoBridge(
 
             void main() {
                 vec2 source = uv;
+                if (modelInput == 4) {
+                    float current = disparity(depth, localMotion, uv, depthOffset);
+                    if (depthBlend < 1.0) current = mix(disparity(fadingDepth, fadingMotion, uv, fadingOffset), current, depthBlend);
+                    gl_FragColor = vec4(current + 0.42, 0.0, 0.0, 1.0);
+                    return;
+                }
                 if (modelInput == 2) {
                     vec2 delta = vec2(0.25 / ${MovieMotion.WIDTH}.0, 0.25 / ${MovieMotion.HEIGHT}.0);
                     gl_FragColor = vec4(0.25 * (colorAt(uv + delta) + colorAt(uv - delta) +

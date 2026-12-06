@@ -5,7 +5,7 @@
     <string name="back_to_controls">Back</string>
     <string name="follow">Follow</string>
     <string name="pin_short">Pin</string>
-    <string name="enable_hands">Enable hand controls</string>
+    <string name="enable_hands">Enable wrist rotation</string>
     <string name="video_screen">Video screen</string>
     <string name="error_spatial_video">Spatial video is unavailable. Switch to window mode to keep watching.</string>
     <string name="head_tracking_unavailable">This XR session couldn’t start head tracking.</string>
@@ -27,7 +27,7 @@
     <string name="palm_hint">Face your open palm toward you and look at it to clear or return. Look away between uses.</string>
     <string name="palm_hold">Hold time</string>
     <string name="hold_seconds">%1$.2f sec</string>
-    <string name="hand_permission_denied">Allow hand tracking to use gestures.</string>
+    <string name="hand_permission_denied">Allow hand tracking for wrist rotation and the palm shortcut.</string>
     <string name="hand_unavailable">This XR session couldn’t start hand tracking.</string>
     <string name="curve_gesture_hint">Pinch the movie or an edge bar to move it. Turn your hand while holding to rotate. Drag a highlighted corner to resize. Drag a middle handle up or down to bend the sides or the top and bottom. Center brings the screen back in front of you.</string>
     <string name="stereo_auto">Auto</string>

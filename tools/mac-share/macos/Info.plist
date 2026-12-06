@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key><string>com.tomdroid.aurashare</string>
+    <key>CFBundleExecutable</key><string>AuraShare</string>
+    <key>CFBundleName</key><string>Aura Share</string>
+    <key>CFBundleDisplayName</key><string>Aura Share</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>1.0</string>
+    <key>CFBundleVersion</key><string>1</string>
+    <key>LSMinimumSystemVersion</key><string>13.0</string>
+    <key>LSUIElement</key><true/>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Aura Share uses your local network to let paired Aura devices browse and play media from the folders you choose.</string>
+    <key>NSBonjourServices</key>
+    <array><string>_auramedia._tcp</string></array>
+</dict>
+</plist>

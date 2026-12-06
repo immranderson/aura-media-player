@@ -26,33 +26,33 @@ import androidx.compose.ui.unit.dp
 
 @Composable
 internal fun TerrariumControls(
-    gardens: List<Garden>, spatialSound: Boolean, status: SpeakerStatus, onSpatialSound: (Boolean) -> Unit,
-    onAdd: (GardenStyle) -> Unit, onEdit: (Garden) -> Unit, onRemove: (Garden) -> Unit,
-    onPreset: (List<SpeakerRoute>) -> Unit, layouts: List<ListeningLayout>, onSave: (String) -> Unit,
-    onLoad: (ListeningLayout) -> Unit, onDelete: (ListeningLayout) -> Unit,
-    onTest: (Int) -> Unit, modifier: Modifier,
+    state: ListeningState,
+    onIntent: (ListeningIntent) -> Unit,
+    modifier: Modifier,
 ) {
+    val gardens = state.gardens
+    val layouts = state.layouts
     var naming by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf("") }
     Column(modifier.fillMaxWidth()) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            FilterChip(selected = spatialSound, onClick = { onSpatialSound(!spatialSound) },
+            FilterChip(selected = state.spatialSound, onClick = { onIntent(ListeningIntent.SetSpatialSound(!state.spatialSound)) },
                 label = { Text("Spatial sound") })
-            ChoiceMenu("Add terrarium", GardenStyle.entries.filter { !it.isSpeaker }, GardenStyle::label, onAdd)
-            ChoiceMenu("Add speaker", GardenStyle.entries.filter { it.isSpeaker }, GardenStyle::label, onAdd)
-            TextButton(onClick = { onPreset(listOf(SpeakerRoute.LEFT, SpeakerRoute.RIGHT)) }) { Text("Stereo pair") }
-            TextButton(onClick = { onPreset(listOf(SpeakerRoute.BASS, SpeakerRoute.MID, SpeakerRoute.TREBLE)) }) {
+            ChoiceMenu("Add terrarium", GardenStyle.entries.filter { !it.isSpeaker }, GardenStyle::label) { onIntent(ListeningIntent.Add(it)) }
+            ChoiceMenu("Add speaker", GardenStyle.entries.filter { it.isSpeaker }, GardenStyle::label) { onIntent(ListeningIntent.Add(it)) }
+            TextButton(onClick = { onIntent(ListeningIntent.SetRoutes(listOf(SpeakerRoute.LEFT, SpeakerRoute.RIGHT))) }) { Text("Stereo pair") }
+            TextButton(onClick = { onIntent(ListeningIntent.SetRoutes(listOf(SpeakerRoute.BASS, SpeakerRoute.MID, SpeakerRoute.TREBLE))) }) {
                 Text("Bass, mids, treble")
             }
         }
         Row {
             TextButton(onClick = { name = ""; naming = true }) { Text("Save layout") }
             if (layouts.isNotEmpty()) {
-                ChoiceMenu("Load layout", layouts, ListeningLayout::name, onLoad)
-                ChoiceMenu("Delete layout", layouts, ListeningLayout::name, onDelete)
+                ChoiceMenu("Load layout", layouts, ListeningLayout::name) { onIntent(ListeningIntent.LoadLayout(it)) }
+                ChoiceMenu("Delete layout", layouts, ListeningLayout::name) { onIntent(ListeningIntent.DeleteLayout(it)) }
             }
         }
-        if (status == SpeakerStatus.UNAVAILABLE && spatialSound) {
+        if (state.speakerStatus == SpeakerStatus.UNAVAILABLE && state.spatialSound) {
             Text("The current audio output could not start spatial sound. Music will use the player output.",
                 style = MaterialTheme.typography.bodySmall)
         }
@@ -60,15 +60,15 @@ internal fun TerrariumControls(
             items(gardens, key = { it.id }) { garden ->
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("#${garden.id}", style = MaterialTheme.typography.labelLarge)
-                    ChoiceMenu(garden.style.label, GardenStyle.entries, GardenStyle::label) { onEdit(garden.copy(style = it)) }
-                    ChoiceMenu(garden.route.label, SpeakerRoute.entries.filter { it.ordinal >= SpeakerRoute.MIX.ordinal }, SpeakerRoute::label) { onEdit(garden.copy(route = it)) }
+                    ChoiceMenu(garden.style.label, GardenStyle.entries, GardenStyle::label) { onIntent(ListeningIntent.Edit(garden.copy(style = it))) }
+                    ChoiceMenu(garden.route.label, SpeakerRoute.entries.filter { it.ordinal >= SpeakerRoute.MIX.ordinal }, SpeakerRoute::label) { onIntent(ListeningIntent.Edit(garden.copy(route = it))) }
                     if (garden.style == GardenStyle.SPEAKER) {
                         ChoiceMenu(garden.dispersion.label, SpeakerDispersion.entries, SpeakerDispersion::label) {
-                            onEdit(garden.copy(dispersion = it))
+                            onIntent(ListeningIntent.Edit(garden.copy(dispersion = it)))
                         }
                     }
-                    if (garden.style.isSpeaker) TextButton(onClick = { onTest(garden.id) }) { Text("Test") }
-                    TextButton(onClick = { onRemove(garden) }, enabled = gardens.size > 1) { Text("Remove") }
+                    if (garden.style.isSpeaker) TextButton(onClick = { onIntent(ListeningIntent.TestSpeaker(garden.id)) }) { Text("Test") }
+                    TextButton(onClick = { onIntent(ListeningIntent.Remove(garden.id)) }, enabled = gardens.size > 1) { Text("Remove") }
                 }
             }
         }
@@ -79,7 +79,7 @@ internal fun TerrariumControls(
             onDismissRequest = { naming = false },
             title = { Text("Save room layout") },
             text = { androidx.compose.material3.OutlinedTextField(name, { name = it }, singleLine = true, label = { Text("Name") }) },
-            confirmButton = { TextButton(enabled = valid, onClick = { onSave(name); naming = false }) { Text("Save") } },
+            confirmButton = { TextButton(enabled = valid, onClick = { onIntent(ListeningIntent.SaveLayout(name)); naming = false }) { Text("Save") } },
             dismissButton = { TextButton(onClick = { naming = false }) { Text("Cancel") } },
         )
     }

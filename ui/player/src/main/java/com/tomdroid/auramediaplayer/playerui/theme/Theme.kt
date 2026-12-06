@@ -1,4 +1,4 @@
-package com.tomdroid.auramediaplayer.ui.theme
+package com.tomdroid.auramediaplayer.playerui.theme
 
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme

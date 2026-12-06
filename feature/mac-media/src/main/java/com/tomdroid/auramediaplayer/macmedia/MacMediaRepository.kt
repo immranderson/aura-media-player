@@ -23,7 +23,9 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 internal enum class MacItemKind { FOLDER, VIDEO, AUDIO }
-internal data class MacItem(val name: String, val kind: MacItemKind)
+internal data class MacItem(val name: String, val kind: MacItemKind, val shareId: String? = null)
+private val shareIdPattern = Regex("[0-9a-f]{32}")
+private const val SHARE_SEGMENT = ".share"
 internal data class MacFolder(val name: String, val items: List<MacItem>)
 
 internal data class MacConnection(
@@ -33,8 +35,9 @@ internal data class MacConnection(
     val folder: String,
     val tls: SSLSocketFactory,
 ) {
-    fun open(route: String, path: String): HttpsURLConnection =
-        connect(endpoint, tls, route + "?path=" + URLEncoder.encode(path, "UTF-8")).apply {
+    fun open(route: String, path: String, shareId: String? = null): HttpsURLConnection =
+        connect(endpoint, tls, route + "?path=" + URLEncoder.encode(path, "UTF-8") +
+            (shareId?.let { "&share=$it" } ?: "")).apply {
             setRequestProperty("Authorization", "Bearer $token")
         }
 }
@@ -114,7 +117,7 @@ internal class MacMediaRepository @Inject constructor(@ApplicationContext contex
             request.setFixedLengthStreamingMode(payload.size)
             request.outputStream.use { it.write(payload) }
             if (request.responseCode == 403) {
-                throw MacMediaError("Pairing failed. Check the code, or restart Aura Share to get a fresh code.")
+                throw MacMediaError("Pairing failed. Check the code, or open Start Aura Share on the Mac for a fresh one.")
             }
             request.readJson()
         } finally {
@@ -143,43 +146,61 @@ internal class MacMediaRepository @Inject constructor(@ApplicationContext contex
         connection.value = paired
     }
 
-    suspend fun list(path: List<String>, discovered: MacEndpoint? = null): MacFolder = withContext(Dispatchers.IO) {
-        val current = saved ?: throw MacMediaError("Pair with a Mac first.")
-        val server = discovered?.takeIf { it.pin == current.endpoint.pin }?.let { current.copy(endpoint = it) } ?: current
-        val request = server.open("/v1/list", path.joinToString("/"))
+    suspend fun list(path: List<String>, shareId: String? = null, discovered: MacEndpoint? = null): MacFolder =
+        withContext(Dispatchers.IO) {
+            val current = saved ?: throw MacMediaError("Pair with a Mac first.")
+            val server = discovered?.takeIf { it.pin == current.endpoint.pin }?.let { current.copy(endpoint = it) } ?: current
+            val folder = if (shareId == null && path.isEmpty()) {
+                server.readFolder("/v1/shares", "", null) ?: server.readFolder("/v1/list", "", null)
+            } else server.readFolder("/v1/list", path.joinToString("/"), shareId)
+            if (folder == null) throw MacMediaError("This folder is no longer available.")
+            val updated = server.copy(folder = folder.name)
+            if (updated != current) save(updated)
+            folder
+        }
+
+    private fun MacConnection.readFolder(route: String, path: String, shareId: String?): MacFolder? {
+        val request = open(route, path, shareId)
         try {
-            if (request.responseCode == 401) throw MacMediaError("Pair this Aura with the Mac again.")
-            if (request.responseCode == 404) throw MacMediaError("This folder is no longer available.")
+            if (request.responseCode == 401) throw MacPairingRequired(endpoint)
+            if (request.responseCode == 404) return null
             val body = request.readJson()
-            val folder = body.optString("folder", server.folder)
+            val folderName = body.optString("folder", folder)
             val entries = body.getJSONArray("items")
             val items = buildList {
                 for (index in 0 until entries.length()) {
                     val entry = entries.getJSONObject(index)
                     val name = entry.getString("name")
                     val kind = MacItemKind.entries.firstOrNull { it.name.equals(entry.getString("kind"), ignoreCase = true) }
-                    if (kind != null && name.isNotEmpty() && '/' !in name && !name.startsWith('.')) add(MacItem(name, kind))
+                    val id = entry.optString("id").takeIf { shareIdPattern.matches(it) }
+                    if (kind == null || name.isEmpty() || '/' in name || (route != "/v1/shares" && name.startsWith('.'))) continue
+                    if (route == "/v1/shares" && (kind != MacItemKind.FOLDER || id == null)) continue
+                    add(MacItem(name, kind, id.takeIf { route == "/v1/shares" }))
                 }
             }
-            val updated = server.copy(folder = folder)
-            if (updated != current) save(updated)
-            MacFolder(folder, items)
+            return MacFolder(folderName, items)
         } finally {
             request.disconnect()
         }
     }
 
-    fun streamUri(path: List<String>): Uri? = saved?.let { server ->
+    fun streamUri(path: List<String>, shareId: String? = null): Uri? = saved?.let { server ->
         Uri.Builder().scheme("aura-mac").authority(server.endpoint.pin).apply {
+            if (shareId != null) appendPath(SHARE_SEGMENT).appendPath(shareId)
             path.forEach { appendPath(it) }
         }.build()
     }
 
     fun stream(uri: Uri): HttpsURLConnection {
         val server = saved ?: throw IOException("Mac is disconnected")
+        val segments = uri.pathSegments
         if (uri.encodedAuthority != server.endpoint.pin || uri.query != null ||
-            uri.fragment != null || uri.pathSegments.isEmpty()) throw IOException("Mac media session changed")
-        return server.open("/v1/media", uri.pathSegments.joinToString("/"))
+            uri.fragment != null || segments.isEmpty()) throw IOException("Mac media session changed")
+        if (segments.first() != SHARE_SEGMENT) return server.open("/v1/media", segments.joinToString("/"))
+        val id = segments.getOrNull(1)?.takeIf { shareIdPattern.matches(it) }
+            ?: throw IOException("Invalid Mac share")
+        if (segments.size < 3) throw IOException("Missing Mac media path")
+        return server.open("/v1/media", segments.drop(2).joinToString("/"), id)
     }
 
     suspend fun disconnect() = withContext(Dispatchers.IO) {
@@ -198,3 +219,5 @@ private fun HttpsURLConnection.readJson(): JSONObject {
 }
 
 internal class MacMediaError(message: String) : IOException(message)
+
+internal class MacPairingRequired(val endpoint: MacEndpoint) : IOException("This Aura must pair with the Mac again.")

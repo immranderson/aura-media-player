@@ -139,13 +139,14 @@ private class Planted(
 
 @Composable
 internal fun TerrariumScene(
-    session: Session, music: MusicViewModel, gardens: List<Garden>, placements: MutableMap<Int, Pose>, layoutRevision: Int,
+    session: Session, music: MusicViewModel, gardens: List<Garden>, placements: Map<Int, Pose>, layoutRevision: Int,
     panelPose: Pose?, listenerPose: () -> Pose?, spatialSound: Boolean, canSpatialize: Boolean,
-    testRequest: Pair<Int, Int>?, onAudioStatus: (SpeakerStatus) -> Unit,
+    testRequest: SpeakerTest?, onPlacement: (Int, Pose) -> Unit, onAudioStatus: (SpeakerStatus) -> Unit,
     onTap: () -> Unit, ready: () -> Unit, onUnavailable: () -> Unit,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val current by rememberUpdatedState(gardens)
+    val savedPlacements by rememberUpdatedState(placements)
     val placementOrigin by rememberUpdatedState(panelPose)
     val listener by rememberUpdatedState(listenerPose)
     val test by rememberUpdatedState(testRequest)
@@ -176,7 +177,7 @@ internal fun TerrariumScene(
             models[name] ?: GltfModel.create(session, Paths.get("garden/$name.glb")).also { models[name] = it }
 
         var layoutOrigin: Pose? = null
-        var tested = test?.second
+        var tested = test?.sequence
         val viewpoints by lazy { TerrariumViewpoints(session) }
         try {
             environment.preferredPassthroughOpacity = 1f
@@ -194,8 +195,6 @@ internal fun TerrariumScene(
                         for ((id, garden) in planted.toMap()) {
                             val next = requestedById[id]
                             if (next?.style != garden.style) {
-                                if (next != null) layoutOrigin?.let { placements[id] = it.inverse compose garden.housing.getPose(Space.ACTIVITY) }
-                                else placements.remove(id)
                                 planted.remove(id)
                                 garden.detach()
                             }
@@ -209,7 +208,7 @@ internal fun TerrariumScene(
                             val origin = layoutOrigin ?: (placementOrigin
                                 ?: session.scene.mainPanelEntity.getPose(Space.ACTIVITY)).also { layoutOrigin = it }
                             val occupied = planted.values.map { it.housing.getPose(Space.ACTIVITY).translation }
-                            val position = placements[garden.id]?.let(origin::compose) ?: generateSequence(index) { it + 1 }
+                            val position = savedPlacements[garden.id]?.let(origin::compose) ?: generateSequence(index) { it + 1 }
                                 .map { slot ->
                                     val x = when (slot % 3) { 0 -> -.38f; 1 -> .38f; else -> 0f }
                                     origin.compose(Pose(Vector3(x, .10f + .44f * (slot / 3), .34f)))
@@ -226,13 +225,13 @@ internal fun TerrariumScene(
                                         round = style == GardenStyle.NEBULA || style == GardenStyle.PLASMA,
                                         onTap = { recallOnTap() },
                                     ) { pose ->
-                                        placements[garden.id] = origin.inverse compose pose
+                                        onPlacement(garden.id, origin.inverse compose pose)
                                     }, if (style.hasVolume) {
                                         runCatching { TerrariumVolume(context, session, housing, style == GardenStyle.NEBULA) }
                                             .onFailure { Log.w("TerrariumVolume", "Could not create the volume surface", it) }
                                             .getOrNull()
                                     } else null)
-                                placements[garden.id] = origin.inverse compose position
+                                if (garden.id !in savedPlacements) onPlacement(garden.id, origin.inverse compose position)
                             } catch (error: Exception) {
                                 housing.removeAllComponents()
                                 housing.parent = null
@@ -241,7 +240,7 @@ internal fun TerrariumScene(
                         }
                         previousGardens = requested
                     }
-                    val head = listener()
+                    val head = listener() ?: layoutOrigin?.compose(Pose(Vector3(0f, 0f, 1.45f)))
                     val ear = head?.translation
                     speakers.value = requested.mapNotNull { garden ->
                         val plantedObject = planted[garden.id] ?: return@mapNotNull null
@@ -276,10 +275,7 @@ internal fun TerrariumScene(
                     if (playing) time += (now - lastTick).coerceAtMost(66L) / 1000f
                     lastTick = now
                     val hasVolumes = planted.values.any { it.volume != null }
-                    val eyes = if (hasVolumes) {
-                        val view = head ?: layoutOrigin?.compose(Pose(Vector3(0f, 0f, 1.45f)))
-                        view?.let(viewpoints::eyes)
-                    } else null
+                    val eyes = if (hasVolumes) head?.let(viewpoints::eyes) else null
                     for (garden in requested) planted[garden.id]?.react(levels, time, garden.id, eyes)
                     if (!notified) {
                         onReady()
@@ -296,12 +292,7 @@ internal fun TerrariumScene(
             failed()
         } finally {
             speakers.value = emptyList()
-            for ((id, garden) in planted) {
-                runCatching {
-                    layoutOrigin?.let { placements[id] = it.inverse compose garden.housing.getPose(Space.ACTIVITY) }
-                    garden.detach()
-                }
-            }
+            for (garden in planted.values) runCatching { garden.detach() }
             models.values.toList().asReversed().forEach { runCatching { it.close() } }
             environment.preferredPassthroughOpacity =
                 if (previous in 0f..1f) previous else SpatialEnvironment.NO_PASSTHROUGH_OPACITY_PREFERENCE

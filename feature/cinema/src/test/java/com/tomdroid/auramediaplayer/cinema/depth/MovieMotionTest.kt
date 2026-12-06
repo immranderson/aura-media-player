@@ -51,6 +51,39 @@ class MovieMotionTest {
         assertTrue(motion.update(frame(IntArray(pixels) { 0x0000ff })).cut)
     }
 
+    @Test
+    fun alignsAMovingSubjectWithoutShiftingTheStaticBackground() {
+        val motion = MovieMotion()
+        val original = scene(5)
+        val moving = original.copyOf()
+        for (y in 5..15) for (x in 5..15) {
+            moving[y * MovieMotion.WIDTH + x] = original[y * MovieMotion.WIDTH + x - 2]
+        }
+        val reference = motion.update(frame(original))
+        val current = motion.update(frame(moving))
+        val local = LocalDepthMotion()
+        val subject = local.match(current, reference, 10, 10, 0f, 0f)
+        val background = local.match(current, reference, 24, 10, 0f, 0f)
+        assertEquals(2f, subject.dx, .15f)
+        assertEquals(0f, subject.dy, .15f)
+        assertEquals(1f, subject.confidence, .05f)
+        assertEquals(0f, background.dx, 0f)
+        assertEquals(1f, background.confidence, .05f)
+    }
+
+    @Test
+    fun inverseDepthScaleEasesWithinAShotAndResetsAtACut() {
+        val normalization = DepthNormalization()
+        val start = normalization.update(25, 105, shot = 1, time = 0)
+        assertEquals(25f, start.low, 0f)
+        val eased = normalization.update(50, 185, shot = 1, time = 100)
+        assertTrue(eased.low in 25f..35f)
+        assertTrue(eased.scale < start.scale)
+        val newShot = normalization.update(50, 185, shot = 2, time = 116)
+        assertEquals(50f, newShot.low, 0f)
+        assertEquals(255f / 135f, newShot.scale, .001f)
+    }
+
     private fun scene(seed: Int): IntArray {
         val random = Random(seed)
         return IntArray(MovieMotion.WIDTH * MovieMotion.HEIGHT) { random.nextInt(0x1000000) }

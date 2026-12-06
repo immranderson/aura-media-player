@@ -6,10 +6,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -23,6 +25,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.tooling.preview.Preview
 import com.tomdroid.auramediaplayer.cinema.depth.DepthVideoStatus
 import com.tomdroid.auramediaplayer.playback.LocalPlayback
 import com.tomdroid.auramediaplayer.playback.StereoLayout
@@ -31,11 +34,11 @@ import com.tomdroid.auramediaplayer.playerui.HintIconButton
 import com.tomdroid.auramediaplayer.playerui.R as PlayerR
 import com.tomdroid.auramediaplayer.playerui.SeekBar
 import com.tomdroid.auramediaplayer.playerui.TrackButtons
+import com.tomdroid.auramediaplayer.playerui.theme.AuraMediaPlayerTheme
 import kotlin.math.roundToInt
 
 @Composable
 internal fun PlaybackBar(
-    playback: LocalPlayback,
     following: Boolean,
     onCenter: () -> Unit,
     placementEnabled: Boolean,
@@ -46,16 +49,18 @@ internal fun PlaybackBar(
     onHide: () -> Unit,
     compareIn2d: Boolean,
     onCompare: (() -> Unit)?,
+    seekBar: @Composable (Modifier) -> Unit,
+    playButton: @Composable () -> Unit,
 ) {
     Column(Modifier.height(130.dp).fillMaxWidth()) {
-        SeekBar(playback, Modifier.fillMaxWidth().height(80.dp), largeTarget = true)
+        seekBar(Modifier.fillMaxWidth().height(80.dp))
         HorizontalDivider()
         Row(
             Modifier.weight(1.15f).fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            PlaybackButton(playback)
+            playButton()
             HintIconButton(if (following) "Stop following" else stringResource(R.string.follow),
                 R.drawable.ic_follow, onFollow, placementEnabled)
             HintIconButton(stringResource(R.string.center_screen), R.drawable.ic_center, onCenter, placementEnabled)
@@ -67,6 +72,25 @@ internal fun PlaybackBar(
             HintIconButton(stringResource(PlayerR.string.open_video), R.drawable.ic_file, onOpen)
             HintIconButton(stringResource(R.string.more), R.drawable.ic_more, onMore)
             HintIconButton(stringResource(R.string.hide_controls), R.drawable.ic_hide, onHide)
+        }
+    }
+}
+
+@Preview(name = "Cinema playback toolbar", widthDp = 620, heightDp = 138)
+@Composable
+internal fun CinemaToolbarPreview() {
+    AuraMediaPlayerTheme {
+        Surface(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(horizontal = 14.dp)) {
+                PlaybackBar(
+                    following = false, placementEnabled = true,
+                    onCenter = {}, onFollow = {}, onOpen = {}, onTracks = {}, onMore = {}, onHide = {},
+                    compareIn2d = true, onCompare = {},
+                    seekBar = { SeekBar(2_880_000L, 6_300_000L, seekable = true, clipRevision = 1,
+                        seekTo = {}, modifier = it, largeTarget = true) },
+                    playButton = { PlaybackButton(ended = false, wantsToPlay = true, enabled = true, onToggle = {}) },
+                )
+            }
         }
     }
 }
@@ -98,7 +122,13 @@ internal fun StereoOptions(playback: LocalPlayback) {
 }
 
 @Composable
-internal fun ScreenOptions(screen: SpatialScreen, onCommit: () -> Unit) {
+internal fun ScreenOptions(
+    screen: CinemaScreenControls,
+    onResize: (Float) -> Unit,
+    onBend: (Int) -> Unit,
+    onBendVertically: (Int) -> Unit,
+    onCommit: () -> Unit,
+) {
     Column(Modifier.fillMaxWidth()) {
         ValueSlider(
             label = R.string.curve,
@@ -108,7 +138,7 @@ internal fun ScreenOptions(screen: SpatialScreen, onCommit: () -> Unit) {
             range = -MAX_CURVE_DEGREES.toFloat()..MAX_CURVE_DEGREES.toFloat(),
             steps = 0,
             enabled = screen.curveAvailable,
-            onChange = { screen.bend(it.roundToInt()) },
+            onChange = { onBend(it.roundToInt()) },
             onFinished = onCommit,
             modifier = Modifier.fillMaxWidth(),
         )
@@ -120,7 +150,7 @@ internal fun ScreenOptions(screen: SpatialScreen, onCommit: () -> Unit) {
             range = -MAX_VERTICAL_CURVE.toFloat()..MAX_VERTICAL_CURVE.toFloat(),
             steps = 0,
             enabled = screen.curveAvailable,
-            onChange = { screen.bendVertically(it.roundToInt()) },
+            onChange = { onBendVertically(it.roundToInt()) },
             onFinished = onCommit,
             modifier = Modifier.fillMaxWidth(),
         )
@@ -130,7 +160,7 @@ internal fun ScreenOptions(screen: SpatialScreen, onCommit: () -> Unit) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(screenWidth, Modifier.weight(1f))
             TextButton(
-                onClick = { screen.resize(scaledScreen(screen.scale, 0.8f)); onCommit() },
+                onClick = { onResize(scaledScreen(screen.scale, 0.8f)); onCommit() },
                 enabled = screen.scale > MIN_SCREEN_SCALE,
                 modifier = Modifier.semantics {
                     contentDescription = smaller
@@ -138,7 +168,7 @@ internal fun ScreenOptions(screen: SpatialScreen, onCommit: () -> Unit) {
                 },
             ) { Text("−") }
             TextButton(
-                onClick = { screen.resize(scaledScreen(screen.scale, 1.25f)); onCommit() },
+                onClick = { onResize(scaledScreen(screen.scale, 1.25f)); onCommit() },
                 modifier = Modifier.semantics {
                     contentDescription = larger
                     stateDescription = screenWidth
@@ -200,7 +230,7 @@ internal fun Hint(message: Int) {
 
 @Composable
 internal fun CinemaPresetOptions(
-    screen: SpatialScreen,
+    screen: CinemaScreenControls,
     state: CinemaPresetState,
     audio: CinemaAudioMode,
     selectedProfile: TheaterProfile?,
@@ -237,12 +267,8 @@ internal fun CinemaPresetOptions(
             }
             TextButton(onClick = { updating = null; name = ""; naming = true }) { Text("Save preset") }
         }
-        if (selectedProfile != null) {
-            val standard = selectedProfile.shape(screen.widthInMeters / screen.scale)
-            if (kotlin.math.abs(standard.scale - screen.scale) > .001f || standard.horizontal != screen.curve ||
-                standard.vertical != screen.verticalCurve || selectedProfile.seat != screen.seat) {
-                Text(stringResource(R.string.profile_modified), style = MaterialTheme.typography.bodySmall)
-            }
+        if (selectedProfile != null && screen.differsFrom(selectedProfile)) {
+            Text(stringResource(R.string.profile_modified), style = MaterialTheme.typography.bodySmall)
         }
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             SeatRow.entries.forEach { row ->

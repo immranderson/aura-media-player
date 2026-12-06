@@ -5,6 +5,7 @@ import com.tomdroid.auramediaplayer.cinema.CinemaMessage.Intent
 import com.tomdroid.auramediaplayer.spatialaudio.SpeakerStatus
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -59,6 +60,21 @@ class CinemaStateTest {
         assertEquals(enabled, reduceCinema(comparison, Intent.ToggleDepthComparison(movie)))
         assertFalse(reduceCinema(comparison, Intent.SetDepth(movie, false)).compareIn2d)
         assertFalse(reduceCinema(comparison, Event.Restored(movie.copy(opening = 2), enabled.configuration)).compareIn2d)
+    }
+
+    @Test
+    fun clearViewOnlyResumesPlaybackWhenItWasPlaying() {
+        for (playing in listOf(true, false)) {
+            val toggle = Intent.ToggleClearView(movie, resumePlayback = playing)
+            val hidden = reduceCinema(initial, toggle)
+            assertEquals(CinemaClearView.Hidden(playing), hidden.clearView)
+            assertEquals(CinemaPlaybackEffect(movie, play = false), clearViewEffect(initial, hidden))
+
+            val revealed = reduceCinema(hidden, Intent.ToggleClearView(movie, resumePlayback = false))
+            assertEquals(initial, revealed)
+            assertEquals(CinemaPlaybackEffect(movie, play = true).takeIf { playing }, clearViewEffect(hidden, revealed))
+            assertNull(clearViewEffect(initial, reduceCinema(initial, toggle.copy(movie = movie.copy(opening = 2)))))
+        }
     }
 
     @Test

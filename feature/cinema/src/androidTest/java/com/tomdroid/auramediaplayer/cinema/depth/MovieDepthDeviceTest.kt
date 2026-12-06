@@ -5,6 +5,9 @@ import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.RectF
 import android.media.ImageReader
+import android.media.MediaPlayer
+import android.os.SystemClock
+import java.io.File
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.nio.ByteBuffer
@@ -13,6 +16,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -100,4 +104,43 @@ class MovieDepthDeviceTest {
             }
         }
     }
+    @Test
+    fun convertedVideoKeepsSubmittingFramesAfterDepthInference() = runBlocking {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val fixture = InstrumentationRegistry.getArguments().getString("depthClip")
+        assumeTrue("Pass a local playback fixture to run the on-device cadence check", fixture != null)
+        val file = File(instrumentation.targetContext.cacheDir, checkNotNull(fixture))
+        assertTrue(file.isFile)
+        ImageReader.newInstance(3840, 1080, PixelFormat.RGBA_8888, 4).use { output ->
+            coroutineScope {
+                val renderer = StereoVideoBridge(instrumentation.targetContext, this, output.surface, 3840, 1080)
+                val player = MediaPlayer()
+                try {
+                    val surface = withTimeout(7000L) { renderer.start() }
+                    player.setDataSource(file.absolutePath)
+                    player.setSurface(surface)
+                    player.setVolume(0f, 0f)
+                    player.prepare()
+                    player.start()
+                    val start = SystemClock.uptimeMillis()
+                    var sampled = 0
+                    while (SystemClock.uptimeMillis() - start < 17_000L) {
+                        var image = output.acquireNextImage()
+                        while (image != null) {
+                            image.close()
+                            if (SystemClock.uptimeMillis() - start > 3_000L) sampled++
+                            image = output.acquireNextImage()
+                        }
+                        kotlinx.coroutines.delay(5)
+                    }
+                    assertTrue("Collected $sampled stereo frames in the steady playback window", sampled >= 700)
+                } finally {
+                    player.release()
+                    renderer.close()
+                }
+            }
+        }
+        Unit
+    }
+
 }

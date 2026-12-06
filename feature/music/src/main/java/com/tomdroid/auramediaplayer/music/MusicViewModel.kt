@@ -12,50 +12,18 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import com.tomdroid.auramediaplayer.playback.LocalPlayerFactory
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import javax.inject.Inject
-
-data class SharedMusicTrack(val uri: Uri, val title: String)
-
-internal data class MusicState(
-    val playlists: List<Playlist>,
-    val selectedId: String,
-    val currentId: String? = null,
-    val playing: Boolean = false,
-    val wantsPlayback: Boolean = false,
-    val duration: Long = 0,
-    val error: String? = null,
-    val seekRevision: Int = 0,
-    val importing: Boolean = false,
-    val sharedTrack: Song? = null,
-) {
-    val selected get() = playlists.first { it.id == selectedId }
-    val queue get() = sharedTrack?.let(::listOf) ?: selected.songs
-}
-
-internal sealed interface MusicIntent {
-    data class Choose(val id: String) : MusicIntent
-    data class Create(val name: String) : MusicIntent
-    data class Rename(val name: String) : MusicIntent
-    data object Delete : MusicIntent
-    data class Move(val index: Int, val offset: Int) : MusicIntent
-    data class Remove(val index: Int) : MusicIntent
-    data class AddSongs(val id: String, val uris: List<Uri>) : MusicIntent
-    data class Play(val index: Int) : MusicIntent
-    data class PlayShared(val track: SharedMusicTrack) : MusicIntent
-    data object Toggle : MusicIntent
-    data object Previous : MusicIntent
-    data object Next : MusicIntent
-    data class Seek(val position: Long) : MusicIntent
-    data object Pause : MusicIntent
-}
 
 @OptIn(UnstableApi::class)
 @HiltViewModel
@@ -72,35 +40,22 @@ internal class MusicViewModel @Inject constructor(
         selectedId = initialPlaylists.firstOrNull { it.id == repository.selectedPlaylist }?.id ?: initialPlaylists.first().id,
     ))
     val state = mutableState.asStateFlow()
-    private var playlists
-        get() = mutableState.value.playlists
-        set(value) { mutableState.value = mutableState.value.copy(playlists = value) }
-    private var selectedId
-        get() = mutableState.value.selectedId
-        set(value) { mutableState.value = mutableState.value.copy(selectedId = value) }
-    private var currentId
-        get() = mutableState.value.currentId
-        set(value) { mutableState.value = mutableState.value.copy(currentId = value) }
-    private var playing
-        get() = mutableState.value.playing
-        set(value) { mutableState.value = mutableState.value.copy(playing = value) }
-    private var wantsPlayback
-        get() = mutableState.value.wantsPlayback
-        set(value) { mutableState.value = mutableState.value.copy(wantsPlayback = value) }
-    private var duration
-        get() = mutableState.value.duration
-        set(value) { mutableState.value = mutableState.value.copy(duration = value) }
-    private var error
-        get() = mutableState.value.error
-        set(value) { mutableState.value = mutableState.value.copy(error = value) }
-    private var seekRevision
-        get() = mutableState.value.seekRevision
-        set(value) { mutableState.value = mutableState.value.copy(seekRevision = value) }
-    private var importing
-        get() = mutableState.value.importing
-        set(value) { mutableState.value = mutableState.value.copy(importing = value) }
-    private val selected get() = mutableState.value.selected
     val position get() = player.currentPosition.coerceAtLeast(0L)
+    @kotlin.OptIn(ExperimentalCoroutinesApi::class)
+    val transportPosition = state
+        .map { TransportClock(it.currentId, it.playing, it.seekRevision) }
+        .distinctUntilChanged()
+        .flatMapLatest { clock ->
+            flow {
+                emit(position)
+                while (clock.playing) {
+                    delay(220)
+                    emit(position)
+                }
+            }
+        }
+
+    private data class TransportClock(val id: String?, val playing: Boolean, val seekRevision: Int)
     private var pendingUris = emptySet<String>()
     private data class PreviewRequest(val uri: String, val id: String, val seekRevision: Int)
     private data class PreviewWindow(val request: PreviewRequest, val frames: List<TimedAudioFrame>)
@@ -152,7 +107,7 @@ internal class MusicViewModel @Inject constructor(
         player.addListener(object : Player.Listener {
             override fun onEvents(player: Player, events: Player.Events) {
                 mutableState.value = mutableState.value.copy(
-                    seekRevision = seekRevision + if (events.contains(Player.EVENT_POSITION_DISCONTINUITY)) 1 else 0,
+                    seekRevision = mutableState.value.seekRevision + if (events.contains(Player.EVENT_POSITION_DISCONTINUITY)) 1 else 0,
                     currentId = player.currentMediaItem?.mediaId,
                     playing = player.isPlaying,
                     wantsPlayback = player.playWhenReady && player.playerError == null && player.playbackState != Player.STATE_ENDED,
@@ -160,12 +115,13 @@ internal class MusicViewModel @Inject constructor(
                 )
             }
             override fun onPlayerError(exception: PlaybackException) {
-                error = if (mutableState.value.sharedTrack != null) "Can’t play this track from the Mac. Check Aura Share."
+                val message = if (state.value.sharedTrack != null) "Can’t play this track from the Mac. Check Aura Share."
                     else "Couldn’t play this track. If the file moved, remove it and add it again."
+                mutableState.value = state.value.copy(error = message)
             }
         })
         if (repository.selectedPlaylist == null) save()
-        loadSelected()
+        loadSelected(state.value)
         viewModelScope.launch {
             state.map { it.previewRequest() }.distinctUntilChanged().collectLatest(::updatePreview)
         }
@@ -174,75 +130,81 @@ internal class MusicViewModel @Inject constructor(
     private fun Song.item() = MediaItem.Builder().setMediaId(id).setUri(uri)
         .setMediaMetadata(MediaMetadata.Builder().setTitle(name).build()).build()
 
-    private fun loadSelected() {
-        mutableState.value = mutableState.value.copy(sharedTrack = null)
+    private fun loadSelected(selection: MusicState) {
+        mutableState.value = selection.copy(sharedTrack = null, error = null)
         player.pause()
-        player.setMediaItems(selected.songs.map { it.item() })
-        error = null
+        player.setMediaItems(selection.selected.songs.map { it.item() })
     }
-    private fun save() = repository.save(playlists, selectedId)
+    private fun save() = state.value.let { repository.save(it.playlists, it.selectedId) }
     private fun replace(list: Playlist) {
-        playlists = playlists.map { if (it.id == list.id) list else it }
+        val current = state.value
+        mutableState.value = current.copy(playlists = current.playlists.map { if (it.id == list.id) list else it })
         save()
     }
     private fun choose(id: String) {
-        if ((id == selectedId && mutableState.value.sharedTrack == null) || playlists.none { it.id == id }) return
-        selectedId = id
-        loadSelected()
-        save()
+        val current = state.value
+        if ((id == current.selectedId && current.sharedTrack == null) || current.playlists.none { it.id == id }) return
+        select(current.copy(selectedId = id))
     }
     private fun create(name: String) {
         if (name.isBlank()) return
         val list = Playlist.create(name)
-        playlists = playlists + list
-        choose(list.id)
+        val current = state.value
+        select(current.copy(playlists = current.playlists + list, selectedId = list.id))
     }
     private fun rename(name: String) {
-        if (name.isNotBlank()) replace(selected.copy(name = name.trim()))
+        if (name.isNotBlank()) replace(state.value.selected.copy(name = name.trim()))
     }
     private fun deleteSelected() {
-        val deleted = selected
-        val remaining = playlists.filterNot { it.id == deleted.id }.ifEmpty { listOf(Playlist.create("My playlist")) }
-        mutableState.value = mutableState.value.copy(playlists = remaining, selectedId = remaining.first().id)
-        loadSelected()
-        save()
-        releaseUnused(deleted.songs.map { it.uri })
+        val current = state.value
+        val remaining = current.playlists.filterNot { it.id == current.selectedId }.ifEmpty { listOf(Playlist.create("My playlist")) }
+        select(current.copy(playlists = remaining, selectedId = remaining.first().id))
+        releaseUnused(current.selected.songs.map { it.uri })
     }
+    private fun select(selection: MusicState) {
+        loadSelected(selection)
+        save()
+    }
+
     private fun move(index: Int, offset: Int) {
-        val changed = selected.move(index, index + offset)
-        if (changed === selected) return
-        if (mutableState.value.sharedTrack == null) player.moveMediaItem(index, index + offset)
+        val current = state.value
+        val changed = current.selected.move(index, index + offset)
+        if (changed === current.selected) return
+        if (current.sharedTrack == null) player.moveMediaItem(index, index + offset)
         replace(changed)
     }
     private fun remove(index: Int) {
-        val song = selected.songs.getOrNull(index) ?: return
-        if (mutableState.value.sharedTrack == null) player.removeMediaItem(index)
-        replace(selected.copy(songs = selected.songs.filterNot { it.id == song.id }))
+        val current = state.value
+        val song = current.selected.songs.getOrNull(index) ?: return
+        if (current.sharedTrack == null) player.removeMediaItem(index)
+        replace(current.selected.copy(songs = current.selected.songs.filterNot { it.id == song.id }))
         releaseUnused(listOf(song.uri))
     }
     private fun releaseUnused(uris: List<String>) {
-        val keep = playlists.flatMap { it.songs }.mapTo(mutableSetOf()) { it.uri }
+        val keep = state.value.playlists.flatMap { it.songs }.mapTo(mutableSetOf()) { it.uri }
         keep.addAll(pendingUris)
         repository.releaseUnused(uris, keep)
     }
     private fun addSongs(id: String, uris: List<Uri>) {
-        if (uris.isEmpty() || importing) return
+        if (uris.isEmpty() || state.value.importing) return
         pendingUris = uris.mapTo(mutableSetOf()) { it.toString() }
-        importing = true
+        mutableState.value = state.value.copy(importing = true)
         viewModelScope.launch {
             try {
                 val songs = repository.importSongs(uris)
-                val target = playlists.firstOrNull { it.id == id }
+                val current = state.value
+                val target = current.playlists.firstOrNull { it.id == id }
                 if (target != null) {
-                    if (selectedId == id && mutableState.value.sharedTrack == null) player.addMediaItems(songs.map { it.item() })
+                    if (current.selectedId == id && current.sharedTrack == null) player.addMediaItems(songs.map { it.item() })
                     replace(target.copy(songs = target.songs + songs))
                 }
-                error = if (songs.size < uris.distinct().size) "Some files could not be saved. Choose them from local storage." else null
+                val error = if (songs.size < uris.distinct().size) "Some files could not be saved. Choose them from local storage." else null
+                mutableState.value = state.value.copy(error = error)
             } finally {
                 val completed = pendingUris
                 pendingUris = emptySet()
                 releaseUnused(completed.toList())
-                importing = false
+                mutableState.value = state.value.copy(importing = false)
             }
         }
     }
@@ -255,18 +217,20 @@ internal class MusicViewModel @Inject constructor(
     }
 
     private fun play(index: Int) {
-        if (index !in selected.songs.indices) return
-        if (mutableState.value.sharedTrack != null) loadSelected()
-        error = null
+        val current = state.value
+        if (index !in current.selected.songs.indices) return
+        if (current.sharedTrack != null) loadSelected(current)
+        else mutableState.value = current.copy(error = null)
         player.seekTo(index, 0)
         player.prepare()
         player.play()
     }
     private fun toggle() {
-        if (mutableState.value.queue.isEmpty()) return
-        if (wantsPlayback) player.pause() else {
+        val current = state.value
+        if (current.queue.isEmpty()) return
+        if (current.wantsPlayback) player.pause() else {
             if (player.playbackState == Player.STATE_ENDED) player.seekTo(0, 0)
-            error = null
+            mutableState.value = current.copy(error = null)
             player.prepare()
             player.play()
         }
@@ -277,7 +241,7 @@ internal class MusicViewModel @Inject constructor(
     private fun next() {
         if (player.hasNextMediaItem()) player.seekToNextMediaItem()
     }
-    private fun seek(ms: Long) = player.seekTo(ms.coerceIn(0, duration))
+    private fun seek(ms: Long) = player.seekTo(ms.coerceIn(0, state.value.duration))
     private fun pause() = player.pause()
     fun audioFrame(positionMs: Long = position) =
         if (mutableState.value.playing) spectrum.frameAt(positionMs) else AudioFrame.Quiet

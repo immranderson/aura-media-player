@@ -10,26 +10,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
-internal data class MacMediaState(
-    val mac: String? = null,
-    val folder: String? = null,
-    val pin: String? = null,
-    val path: List<String> = emptyList(),
-    val items: List<MacItem> = emptyList(),
-    val busy: Boolean = false,
-    val error: String? = null,
-)
-
-internal sealed interface MacMediaIntent {
-    data class Pair(val link: String) : MacMediaIntent
-    data class PairCode(val mac: NearbyMac, val code: String) : MacMediaIntent
-    data class Enter(val name: String) : MacMediaIntent
-    data class Discovered(val endpoint: MacEndpoint) : MacMediaIntent
-    data object Up : MacMediaIntent
-    data object Refresh : MacMediaIntent
-    data object Disconnect : MacMediaIntent
-}
-
 @HiltViewModel
 internal class MacMediaViewModel @Inject constructor(
     private val repository: MacMediaRepository,
@@ -45,6 +25,12 @@ internal class MacMediaViewModel @Inject constructor(
             for (intent in intents) {
                 try {
                     when (intent) {
+                        is MacMediaIntent.ShowPairing -> {
+                            val current = mutableState.value
+                            if (current.mac == null && !current.busy) {
+                                mutableState.value = current.copy(pairing = intent.screen, error = null)
+                            }
+                        }
                         is MacMediaIntent.Pair -> {
                             val offer = runCatching { MacPairing.parseQr(intent.link.trim()) }.getOrNull()
                                 ?: throw MacMediaError("Use the pairing QR or link shown by Aura Share on the Mac.")
@@ -53,17 +39,27 @@ internal class MacMediaViewModel @Inject constructor(
                         is MacMediaIntent.PairCode -> pair { repository.pair(intent.mac, intent.code) }
                         is MacMediaIntent.Enter -> {
                             val current = mutableState.value
-                            if (current.items.any { it.kind == MacItemKind.FOLDER && it.name == intent.name }) {
-                                browse(current.path + intent.name)
+                            val folder = intent.folder
+                            if (folder.kind == MacItemKind.FOLDER && folder in current.items) {
+                                if (folder.shareId != null) browse(emptyList(), folder.shareId)
+                                else browse(current.path + folder.name, current.shareId)
                             }
                         }
-                        MacMediaIntent.Up -> browse(mutableState.value.path.dropLast(1))
-                        MacMediaIntent.Refresh -> if (repository.saved != null) browse(mutableState.value.path)
+                        MacMediaIntent.Up -> {
+                            val current = mutableState.value
+                            if (current.path.isEmpty()) browse(emptyList())
+                            else browse(current.path.dropLast(1), current.shareId)
+                        }
+                        MacMediaIntent.Refresh -> if (repository.saved != null) {
+                            val current = mutableState.value
+                            browse(current.path, current.shareId)
+                        }
                         is MacMediaIntent.Discovered -> {
                             val current = repository.saved?.endpoint
                             if (current?.pin == intent.endpoint.pin) {
-                                if (current != intent.endpoint) browse(emptyList(), intent.endpoint)
-                                else if (mutableState.value.error != null) browse(emptyList())
+                                val browser = mutableState.value
+                                if (current != intent.endpoint) browse(browser.path, browser.shareId, intent.endpoint)
+                                else if (browser.error != null) browse(browser.path, browser.shareId)
                             }
                         }
                         MacMediaIntent.Disconnect -> {
@@ -73,6 +69,14 @@ internal class MacMediaViewModel @Inject constructor(
                     }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
+                } catch (required: MacPairingRequired) {
+                    val previous = repository.saved
+                    repository.disconnect()
+                    mutableState.value = MacMediaState(
+                        pairing = previous?.let { MacPairingScreen.Code(NearbyMac(it.name, required.endpoint)) }
+                            ?: MacPairingScreen.Nearby,
+                        error = "This Aura needs to pair again. Open Start Aura Share on the Mac for a code.",
+                    )
                 } catch (failure: Exception) {
                     mutableState.value = mutableState.value.copy(
                         busy = false,
@@ -93,19 +97,30 @@ internal class MacMediaViewModel @Inject constructor(
         browse(emptyList())
     }
 
-    private suspend fun browse(path: List<String>, discovered: MacEndpoint? = null) {
+    private suspend fun browse(path: List<String>, shareId: String? = null, discovered: MacEndpoint? = null) {
         val current = mutableState.value
         mutableState.value = current.copy(busy = true, error = null)
-        val folder = repository.list(path, discovered)
-        mutableState.value = current.copy(folder = folder.name, path = path, items = folder.items, busy = false, error = null)
+        val folder = repository.list(path, shareId, discovered)
+        mutableState.value = current.copy(folder = folder.name, path = path, shareId = shareId,
+            items = folder.items, busy = false, error = null)
     }
 
     fun accept(intent: MacMediaIntent) { intents.trySend(intent) }
 
-    fun stream(item: MacItem): SharedMacMedia? {
+    fun back(): Boolean {
+        val intent = state.value.backIntent() ?: return false
+        accept(intent)
+        return true
+    }
+
+    fun open(item: MacItem): SharedMacMedia? {
         val current = state.value
-        if (current.busy || item.kind == MacItemKind.FOLDER || item !in current.items) return null
-        return repository.streamUri(current.path + item.name)?.let {
+        if (current.busy || item !in current.items) return null
+        if (item.kind == MacItemKind.FOLDER) {
+            accept(MacMediaIntent.Enter(item))
+            return null
+        }
+        return repository.streamUri(current.path + item.name, current.shareId)?.let {
             SharedMacMedia(it, item.name, item.kind == MacItemKind.AUDIO)
         }
     }

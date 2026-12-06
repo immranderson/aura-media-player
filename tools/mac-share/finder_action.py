@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 import uuid
 
-from share_control import resolve_folder, switch_running_share
+from share_control import resolve_folder, update_running_share
 from share_state import DEFAULT_DIRECTORY
 
 
@@ -73,7 +73,7 @@ def install(services, launcher):
 
 
 def start_share(folder):
-    if switch_running_share(DEFAULT_DIRECTORY, folder):
+    if update_running_share(DEFAULT_DIRECTORY, folder):
         return
     launcher = Path(__file__).with_name('Start Aura Share.command').resolve()
     with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', prefix='Aura Share ', suffix='.command', delete=False) as script:

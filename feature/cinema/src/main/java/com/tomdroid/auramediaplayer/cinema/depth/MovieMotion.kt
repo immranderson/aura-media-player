@@ -12,7 +12,32 @@ internal class MovieMotion {
     private var x = 0f
     private var y = 0f
 
-    data class Frame(val x: Float = 0f, val y: Float = 0f, val residual: Float = 0f, val cut: Boolean = false)
+    data class Frame(
+        val x: Float = 0f,
+        val y: Float = 0f,
+        val residual: Float = 0f,
+        val cut: Boolean = false,
+        private val pixels: IntArray = IntArray(0),
+    ) {
+        fun patchError(reference: Frame, centerX: Int, centerY: Int, dx: Int, dy: Int): Float {
+            var error = 0
+            var count = 0
+            if (pixels.isEmpty() || reference.pixels.isEmpty()) return 48f
+            for (row in centerY - 3..centerY + 3 step 2) {
+                if (row !in 0 until HEIGHT || row - dy !in 0 until HEIGHT) continue
+                for (column in centerX - 3..centerX + 3 step 2) {
+                    if (column !in 0 until WIDTH || column - dx !in 0 until WIDTH) continue
+                    val a = pixels[row * WIDTH + column]
+                    val b = reference.pixels[(row - dy) * WIDTH + column - dx]
+                    error += abs((a shr 16) - (b shr 16))
+                    error += (abs((a shr 8 and 255) - (b shr 8 and 255)) + abs((a and 255) - (b and 255))) / 2
+                    count++
+                }
+            }
+            // A candidate with little overlap cannot predict newly exposed pixels.
+            return if (count < 8) 48f else error.toFloat() / count + (16 - count) * .6f
+        }
+    }
 
     fun reset() {
         ready = false
@@ -29,7 +54,7 @@ internal class MovieMotion {
             val luma = (red + 2 * green + blue) / 4
             current[i] = (luma shl 16) or (((red - green + 256) / 2) shl 8) or ((blue - green + 256) / 2)
         }
-        val frame = if (ready) align() else Frame()
+        val frame = (if (ready) align() else Frame()).copy(pixels = current.copyOf())
         val old = previous
         previous = current
         current = old

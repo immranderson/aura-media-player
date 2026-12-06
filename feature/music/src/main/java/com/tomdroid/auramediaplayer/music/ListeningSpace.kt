@@ -37,8 +37,6 @@ import androidx.xr.scenecore.ExperimentalSurfaceEntityPixelDimensionsApi
 import androidx.xr.scenecore.GltfModel
 import androidx.xr.scenecore.GltfModelEntity
 import java.nio.file.Paths
-import androidx.xr.scenecore.InputEvent
-import androidx.xr.scenecore.InteractableComponent
 import androidx.xr.scenecore.SurfaceEntity
 import androidx.xr.scenecore.Space
 import androidx.xr.scenecore.scene
@@ -176,20 +174,17 @@ internal fun SpacePreview(music: MusicViewModel, scene: ListeningScene, modifier
 internal fun SurroundScene(
     session: Session,
     music: MusicViewModel,
-    scene: ListeningScene, zoom: Float, controlsOpen: Boolean, onZoom: (Float) -> Unit, ready: () -> Unit,
+    scene: ListeningScene, zoom: Float, controlsOpen: Boolean, ready: () -> Unit,
     viewerPose: () -> Pose?,
-    showControls: () -> Unit,
     onUnavailable: () -> Unit,
 ) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val displayRate = LocalView.current.display?.refreshRate?.coerceAtLeast(60f) ?: 60f
     val menuVisible by rememberUpdatedState(controlsOpen)
-    val reveal by rememberUpdatedState(showControls)
     val failed by rememberUpdatedState(onUnavailable)
     val selected by rememberUpdatedState(scene)
     val magnification by rememberUpdatedState(zoom)
-    val setZoom by rememberUpdatedState(onZoom)
     val onReady by rememberUpdatedState(ready)
     val viewer by rememberUpdatedState(viewerPose)
     var root by remember(session) { mutableStateOf<Entity?>(null) }
@@ -219,25 +214,6 @@ internal fun SurroundScene(
             node = sphere
             // Keep the sharper forward view while reducing the total number of shaded pixels.
             sphere.setSurfacePixelDimensions(IntSize2d(3072, 1536))
-            val gesture = ListeningGesture()
-            var pointer: InputEvent.Pointer? = null
-            val interaction = InteractableComponent.create(session) {
-                if (menuVisible) return@create
-                val ray = it.direction - it.origin
-                when (it.action) {
-                    InputEvent.Action.DOWN -> if (pointer == null) {
-                        pointer = it.pointerType
-                        gesture.start(it.origin, ray, magnification, fromHand = it.source == InputEvent.Source.HANDS)
-                    }
-                    InputEvent.Action.MOVE -> if (pointer == it.pointerType) setZoom(gesture.move(it.origin, ray))
-                    InputEvent.Action.UP -> if (pointer == it.pointerType) {
-                        pointer = null
-                        if (gesture.isTap) reveal()
-                    }
-                    InputEvent.Action.CANCEL -> if (pointer == it.pointerType) pointer = null
-                }
-            }
-            var interactive = false
             val surface = sphere.getSurface()
             runCatching { surface.setFrameRate(displayRate, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT) }
             val painter = SpacePainter(context)
@@ -249,13 +225,6 @@ internal fun SurroundScene(
                     var previousScene: ListeningScene? = null
                     while (true) {
                         val controls = menuVisible
-                        if (controls && interactive) {
-                            sphere.removeComponent(interaction)
-                            interactive = false
-                            pointer = null
-                        } else if (!controls && !interactive) {
-                            interactive = sphere.addComponent(interaction)
-                        }
                         val scene = selected
                         if (scene == ListeningScene.CAMP && !campAttempted) {
                             campAttempted = true
@@ -286,7 +255,6 @@ internal fun SurroundScene(
         } finally {
             runCatching { camp?.parent = null }
             runCatching { campModel?.close() }
-            runCatching { node?.removeAllComponents() }
             runCatching { node?.parent = null }
         }
     }

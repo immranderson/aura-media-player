@@ -48,7 +48,6 @@ internal fun MusicControlsPanel(
     var entity by remember(session) { mutableStateOf<PanelEntity?>(null) }
     DisposableEffect(session, source, composition, pixels) {
         val view = ComposeView(context).apply {
-            isFocusableInTouchMode = true
             defaultFocusHighlightEnabled = false
             setViewTreeLifecycleOwner(source.findViewTreeLifecycleOwner())
             setViewTreeSavedStateRegistryOwner(source.findViewTreeSavedStateRegistryOwner())
@@ -60,7 +59,6 @@ internal fun MusicControlsPanel(
         var panelCreated = false
         val attachment = object : View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(attached: View) {
-                attached.requestFocus()
                 dispatcher = attached.findOnBackInvokedDispatcher()?.also {
                     it.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, backCallback)
                 }
@@ -91,6 +89,7 @@ internal fun MusicControlsPanel(
             onReady(false)
             view.removeOnAttachStateChangeListener(attachment)
             dispatcher?.unregisterOnBackInvokedCallback(backCallback)
+            runCatching { panel?.setEnabled(false) }
             runCatching { panel?.parent = null }
             view.disposeComposition()
         }

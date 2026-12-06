@@ -23,6 +23,7 @@ internal class MovieDepthEstimator(context: Context) : AutoCloseable {
     private val rgb = ByteBuffer.allocateDirect(PIXELS * 3)
     private val depth = ByteBuffer.allocateDirect(PIXELS)
     private val histogram = IntArray(256)
+    private val normalization = DepthNormalization()
     private val channelValues: ByteArray
 
     init {
@@ -42,7 +43,7 @@ internal class MovieDepthEstimator(context: Context) : AutoCloseable {
         }
     }
 
-    fun estimate(rgba: ByteBuffer): ByteArray? {
+    fun estimate(rgba: ByteBuffer, shot: Int = 0, capturedAt: Long = 0): ByteArray? {
         rgb.clear()
         // GL rows start at the bottom. MiDaS expects upright RGB in [0, 1], quantized
         // with the tensor's own scale and zero point.
@@ -65,12 +66,13 @@ internal class MovieDepthEstimator(context: Context) : AutoCloseable {
         val high = percentile(PIXELS / 4 * 95 / 100)
         if (high - low < 4) return null
 
+        val range = normalization.update(low, high, shot, capturedAt)
         val normalized = ByteArray(PIXELS)
         for (y in 0 until DEPTH_SIZE) {
             val source = (DEPTH_SIZE - 1 - y) * DEPTH_SIZE
             for (x in 0 until DEPTH_SIZE) {
                 val raw = depth.get(source + x).toInt() and 255
-                normalized[y * DEPTH_SIZE + x] = ((raw - low) * 255 / (high - low)).coerceIn(0, 255).toByte()
+                normalized[y * DEPTH_SIZE + x] = ((raw - range.low) * range.scale).toInt().coerceIn(0, 255).toByte()
             }
         }
         return normalized
@@ -86,4 +88,29 @@ internal class MovieDepthEstimator(context: Context) : AutoCloseable {
     }
 
     override fun close() = interpreter.close()
+}
+
+/** Stabilizes the inverse-depth scale within each shot so a changing histogram cannot pump the entire picture. */
+internal class DepthNormalization {
+    internal data class Range(val low: Float, val scale: Float)
+    private var scene: Int? = null
+    private var low = 0f
+    private var span = 0f
+    private var previous = 0L
+
+    fun update(minimum: Int, maximum: Int, shot: Int, time: Long): Range {
+        val width = (maximum - minimum).coerceAtLeast(4)
+        if (scene != shot) {
+            scene = shot
+            low = minimum.toFloat()
+            span = width.toFloat()
+        } else {
+            val elapsed = (time - previous).coerceIn(0L, 350L)
+            val alpha = (1f - kotlin.math.exp(-elapsed / 520f)).coerceAtLeast(.12f)
+            low += (minimum - low) * alpha
+            span += (width - span) * alpha
+        }
+        previous = time
+        return Range(low, 255f / span)
+    }
 }

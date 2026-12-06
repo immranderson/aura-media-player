@@ -1,29 +1,26 @@
 package com.tomdroid.auramediaplayer.music
 
-import androidx.xr.runtime.math.Vector3
-import org.junit.Assert.*
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ListeningGestureTest {
-    @Test fun dragZoomIsLatchedThroughReleaseAndNoiseStaysATap() {
-        val gesture = ListeningGesture()
-        gesture.start(Vector3.Zero, Vector3.Forward, 1f)
-        assertEquals(1f, gesture.move(Vector3.Zero, Vector3(.001f, .002f, -1f)), 0f)
+    @Test fun dragStaysADragWhenItReturnsToTheStartingPoint() {
+        val gesture = ListeningGesture(1f)
+        assertEquals(1f, gesture.move(0f, beyondTapSlop = false), 0f)
         assertTrue(gesture.isTap)
-        assertTrue(gesture.move(Vector3.Zero, Vector3(0f, .22f, -1f)) > 1.4f)
-        gesture.move(Vector3.Zero, Vector3.Forward)
+        assertTrue(gesture.move(.22f, beyondTapSlop = true) > 1.4f)
+        assertEquals(1f, gesture.move(0f, beyondTapSlop = false), 0f)
         assertFalse(gesture.isTap)
-        gesture.start(Vector3.Zero, Vector3.Forward, 1f)
-        assertTrue(gesture.isTap)
+        assertTrue(ListeningGesture(1f).isTap)
     }
 
-    @Test fun lookingAroundOrPullingBackWithAPinchDoesNotWarpTheTunnel() {
-        val gesture = ListeningGesture()
-        gesture.start(Vector3.Zero, Vector3.Forward, 1f, fromHand = true)
-        assertEquals(1f, gesture.move(Vector3(.12f, .01f, .26f), Vector3(.2f, .2f, -.75f)), 0f)
-        assertTrue(gesture.isTap)
-        val moved = gesture.move(Vector3(.1f, .12f, .25f), Vector3.Forward)
-        assertTrue(moved > 1.2f)
+    @Test fun sidewaysMotionDoesNotChangeZoom() {
+        val gesture = ListeningGesture(1.3f)
+        assertEquals(1.3f, gesture.move(0f, beyondTapSlop = true), 0f)
         assertFalse(gesture.isTap)
+        assertEquals(3f, gesture.move(1f, beyondTapSlop = true), 0f)
+        assertEquals(.45f, gesture.move(-1f, beyondTapSlop = true), 0f)
     }
 }

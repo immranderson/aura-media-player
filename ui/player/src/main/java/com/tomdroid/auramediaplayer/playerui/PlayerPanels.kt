@@ -7,6 +7,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.BoxWithConstraintsScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -55,9 +56,11 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.tomdroid.auramediaplayer.playback.LocalPlayback
 import java.util.Locale
+import com.tomdroid.auramediaplayer.playerui.theme.AuraMediaPlayerTheme
 import kotlin.math.roundToLong
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
@@ -86,6 +89,57 @@ fun WindowPlayer(
             TrackList(playback, type) { trackType = null }
         } }
     } }
+    WindowPlayerContent(
+        hasVideo = playback.title != null,
+        onOpen = onOpen,
+        onFullSpace = onFullSpace,
+        onMusic = onMusic,
+        onMacMedia = onMacMedia,
+        onPhotos = onPhotos,
+        onRecents = { showRecents = true },
+        picture = {
+            val videoWidth = minOf(maxWidth, maxHeight * playback.aspectRatio)
+            AndroidExternalSurface(Modifier.size(videoWidth, videoWidth / playback.aspectRatio)) {
+                onSurface { surface, _, _ ->
+                    playback.windowOutput(surface, attached = true)
+                    surface.onDestroyed { playback.windowOutput(surface, attached = false) }
+                }
+            }
+            if (playback.cues.isNotEmpty()) {
+                androidx.compose.ui.viewinterop.AndroidView(
+                    factory = { androidx.media3.ui.SubtitleView(it) },
+                    modifier = Modifier.size(videoWidth, videoWidth / playback.aspectRatio),
+                    update = { it.setCues(playback.cues) },
+                )
+            }
+            if (playback.buffering) CircularProgressIndicator(Modifier.size(32.dp))
+        },
+        transport = {
+            Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface) {
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.weight(1f)) { VideoStatus(playback) }
+                        TrackButtons { trackType = it }
+                    }
+                    PlaybackControls(playback)
+                }
+            }
+        },
+    )
+}
+
+@Composable
+private fun WindowPlayerContent(
+    hasVideo: Boolean,
+    onOpen: () -> Unit,
+    onFullSpace: (() -> Unit)?,
+    onMusic: () -> Unit,
+    onMacMedia: (() -> Unit)?,
+    onPhotos: (() -> Unit)?,
+    onRecents: () -> Unit,
+    picture: @Composable BoxWithConstraintsScope.() -> Unit,
+    transport: @Composable () -> Unit,
+) {
     val colors = MaterialTheme.colorScheme
     Surface(modifier = Modifier.fillMaxSize(), color = colors.background) {
         Column(
@@ -98,9 +152,9 @@ fun WindowPlayer(
                 spaceLabel = stringResource(R.string.switch_to_full_space),
                 onSwitchSpace = onFullSpace,
                 onOpen = onOpen,
-                showOpen = playback.title != null,
+                showOpen = hasVideo,
                 actions = {
-                    TextButton(onClick = { showRecents = true }) { Text("Recents") }
+                    TextButton(onClick = onRecents) { Text("Recents") }
                     onMacMedia?.let { TextButton(onClick = it) { Text("Mac media") } }
                     onPhotos?.let { TextButton(onClick = it) { Text(stringResource(R.string.open_photos)) } }
                     TextButton(onClick = onMusic) { Text(stringResource(R.string.music)) }
@@ -112,36 +166,22 @@ fun WindowPlayer(
                     .background(Color(0xFF080808)).border(1.dp, colors.outlineVariant, shape),
                 contentAlignment = Alignment.Center,
             ) {
-                if (playback.title == null) {
-                    EmptyVideo(onOpen)
-                } else {
-                    val videoWidth = minOf(maxWidth, maxHeight * playback.aspectRatio)
-                    AndroidExternalSurface(Modifier.size(videoWidth, videoWidth / playback.aspectRatio)) {
-                        onSurface { surface, _, _ ->
-                            playback.windowOutput(surface, attached = true)
-                            surface.onDestroyed { playback.windowOutput(surface, attached = false) }
-                        }
-                    }
-                    if (playback.cues.isNotEmpty()) {
-                        androidx.compose.ui.viewinterop.AndroidView(factory = { androidx.media3.ui.SubtitleView(it) },
-                            modifier = Modifier.size(videoWidth, videoWidth / playback.aspectRatio),
-                            update = { it.setCues(playback.cues) })
-                    }
-                    if (playback.buffering) CircularProgressIndicator(Modifier.size(32.dp))
-                }
+                if (hasVideo) picture() else EmptyVideo(onOpen)
             }
-            if (playback.title != null) {
-                Surface(shape = RoundedCornerShape(18.dp), color = colors.surface) {
-                    Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(Modifier.weight(1f)) { VideoStatus(playback) }
-                            TrackButtons { trackType = it }
-                        }
-                        PlaybackControls(playback)
-                    }
-                }
-            }
+            if (hasVideo) transport()
         }
+    }
+}
+
+@Preview(name = "Video library", widthDp = 800, heightDp = 460)
+@Composable
+internal fun WindowPlayerPreview() {
+    AuraMediaPlayerTheme {
+        WindowPlayerContent(
+            hasVideo = false, onOpen = {}, onFullSpace = null,
+            onMusic = {}, onMacMedia = {}, onPhotos = {}, onRecents = {},
+            picture = {}, transport = {},
+        )
     }
 }
 
@@ -234,20 +274,32 @@ private fun VideoStatus(playback: LocalPlayback) {
 
 @Composable
 fun SeekBar(playback: LocalPlayback, modifier: Modifier = Modifier, largeTarget: Boolean = false) {
-    val duration = playback.duration
+    SeekBar(playback.position, playback.duration, playback.seekable, playback.openSequence, playback::seekTo, modifier, largeTarget)
+}
+
+@Composable
+fun SeekBar(
+    position: Long,
+    duration: Long,
+    seekable: Boolean,
+    clipRevision: Int,
+    seekTo: (Long) -> Unit,
+    modifier: Modifier = Modifier,
+    largeTarget: Boolean = false,
+) {
     val seekLabel = stringResource(R.string.seek_video)
-    var seekFraction by remember(playback.openSequence) { mutableStateOf<Float?>(null) }
-    val elapsed = seekFraction?.let { (it * duration).roundToLong() } ?: playback.position
+    var seekFraction by remember(clipRevision) { mutableStateOf<Float?>(null) }
+    val elapsed = seekFraction?.let { (it * duration).roundToLong() } ?: position
     Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(formatTime(elapsed), style = MaterialTheme.typography.labelMedium)
         Slider(
             value = seekFraction ?: if (duration > 0) (elapsed.toFloat() / duration).coerceIn(0f, 1f) else 0f,
             onValueChange = { seekFraction = it },
             onValueChangeFinished = {
-                seekFraction?.let { playback.seekTo((it * duration).roundToLong()) }
+                seekFraction?.let { seekTo((it * duration).roundToLong()) }
                 seekFraction = null
             },
-            enabled = playback.seekable && duration > 0,
+            enabled = seekable && duration > 0,
             modifier = Modifier.weight(1f).then(if (largeTarget) Modifier.height(80.dp) else Modifier)
                 .semantics { contentDescription = seekLabel },
         )
@@ -257,12 +309,17 @@ fun SeekBar(playback: LocalPlayback, modifier: Modifier = Modifier, largeTarget:
 
 @Composable
 fun PlaybackButton(playback: LocalPlayback) {
+    PlaybackButton(playback.ended, playback.wantsToPlay, playback.error == null, playback::togglePlayback)
+}
+
+@Composable
+fun PlaybackButton(ended: Boolean, wantsToPlay: Boolean, enabled: Boolean, onToggle: () -> Unit) {
     val playLabel = when {
-        playback.ended -> R.string.replay
-        playback.wantsToPlay -> R.string.pause
+        ended -> R.string.replay
+        wantsToPlay -> R.string.pause
         else -> R.string.play
     }
-    Button(onClick = playback::togglePlayback, enabled = playback.error == null) {
+    Button(onClick = onToggle, enabled = enabled) {
         Text(stringResource(playLabel))
     }
 }

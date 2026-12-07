@@ -110,6 +110,20 @@ class ShareStateTest(unittest.TestCase):
                         self.assertEqual(next(item['bytes'] for item in listing if item['name'] == 'clip.mp4'), 6)
                         self.assertEqual(fetch('/v1/media?path=clip.mp4'), (200, b'first'))
                         self.assertEqual(fetch(f'/v1/media?path=clip.mp4&share={second_id}', Range='bytes=1-3'), (206, b'eco'))
+                        connection = HTTPConnection('127.0.0.1', server.server_port, timeout=2)
+                        try:
+                            url = f'/v1/media?path=clip.mp4&share={second_id}'
+                            connection.request('HEAD', url, headers={'Authorization': 'Bearer ' + token})
+                            response = connection.getresponse()
+                            tag = response.getheader('ETag')
+                            self.assertTrue(tag.startswith('"') and tag.endswith('"'))
+                            response.read()
+                            self.assertEqual(fetch(url, Range='bytes=3-', **{'If-Range': tag}), (206, b'ond'))
+                            (second / 'clip.mp4').write_bytes(b'edited')
+                            self.assertEqual(fetch(url, Range='bytes=3-', **{'If-Range': tag}), (200, b'edited'))
+                            (second / 'clip.mp4').write_bytes(b'second')
+                        finally:
+                            connection.close()
                         nested = urlencode({'path': 'Soundtracks/A & B.mp3', 'share': second_id})
                         self.assertEqual(fetch('/v1/media?' + nested), (200, b'music'))
                         self.assertEqual(fetch(f'/v1/media?path=outside.mp4&share={second_id}')[0], 404)

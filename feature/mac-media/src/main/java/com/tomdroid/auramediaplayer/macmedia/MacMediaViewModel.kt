@@ -14,46 +14,29 @@ import kotlinx.coroutines.launch
 internal class MacMediaViewModel @Inject constructor(
     private val repository: MacMediaRepository,
     private val offline: OfflineMacMedia,
+    private val queue: MacDownloadQueue,
     discovery: MacDiscovery,
 ) : ViewModel() {
     private val intents = Channel<MacMediaIntent>(Channel.UNLIMITED)
     private val mutableState = MutableStateFlow(rootState())
     val state = mutableState.asStateFlow()
     val downloads = offline.saved
-    private val jobs = Channel<Pair<SavedMovie, Boolean>>(Channel.UNLIMITED)
-    private val status = MutableStateFlow<String?>(null)
-    val downloadStatus = status.asStateFlow()
+    val transfers = queue.entries
+    fun retry(movie: SavedMovie) = queue.retry(movie)
 
-    init {
-        viewModelScope.launch {
-            for ((movie, remove) in jobs) {
-                try {
-                    if (remove) offline.remove(movie) else {
-                        status.value = "Saving ${movie.title}…"
-                        offline.download(movie) { bytes, total ->
-                            val size = if (total > 0) " / ${(total + 1048575) / 1048576}" else ""
-                            status.value = "Saving ${movie.title} · ${bytes / 1048576}$size MiB"
-                        }
-                    }
-                    status.value = null
-                } catch (cancel: CancellationException) { throw cancel }
-                catch (e: Exception) { status.value = "Download: ${e.localizedMessage}" }
-            }
-        }
-    }
-
-    fun saved(item: MacItem): Boolean {
+    fun uriFor(item: MacItem): String? {
         val current = state.value
-        val uri = repository.streamUri(current.path + item.name, current.shareId)?.toString()
-        return downloads.value.any { it.uri == uri }
+        return repository.streamUri(current.path + item.name, current.shareId)?.toString()
     }
+
+    fun saved(item: MacItem) = downloads.value.any { it.uri == uriFor(item) }
 
     fun save(item: MacItem) {
         val media = open(item) ?: return
-        jobs.trySend(SavedMovie(media.uri.toString(), media.title) to false)
+        queue.enqueue(SavedMovie(media.uri.toString(), media.title), item.bytes)
     }
 
-    fun remove(movie: SavedMovie) { jobs.trySend(movie to true) }
+    fun remove(movie: SavedMovie) { queue.remove(movie) }
 
     val nearby = discovery.observe()
 

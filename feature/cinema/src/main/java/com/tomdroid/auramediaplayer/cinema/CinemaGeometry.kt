@@ -1,6 +1,5 @@
 package com.tomdroid.auramediaplayer.cinema
 
-import androidx.xr.runtime.math.Pose
 import androidx.xr.runtime.math.Vector3
 import kotlin.math.abs
 import kotlin.math.sqrt
@@ -19,7 +18,11 @@ internal fun scaledScreen(current: Float, factor: Float): Float {
 internal fun planarSpan(separation: Vector3, depthAxis: Vector3): Float =
     (separation - depthAxis * (separation dot depthAxis)).length
 
-internal data class CinemaMesh(val positions: FloatArray, val uv: FloatArray, val indices: IntArray)
+internal data class CinemaMesh(val positions: FloatArray, val uv: FloatArray, val indices: IntArray) {
+    val vertices by lazy(LazyThreadSafetyMode.NONE) {
+        Array(positions.size / 3) { i -> Vector3(positions[3*i], positions[3*i+1], positions[3*i+2]) }
+    }
+}
 
 /** The two centerlines retain the physical arc length of the source image. */
 internal class CinemaSurface(
@@ -202,26 +205,55 @@ private fun CinemaMesh.hit(origin: Vector3, direction: Vector3): Vector3? {
 
 /** The same rectangles position the painted targets and resolve finger rays on the front plane. */
 internal class HandleLayout(surface: CinemaSurface, distance: Float) {
-    val depth = surface.controlDepth + 0.035f
-    private val reach = (distance - depth).coerceAtLeast(0.1f)
-    val scale = reach / distance * minOf(1f, surface.width * 1.6f, surface.height * 2.2f)
+    // Measure the grip rectangles on a common projection plane, then place each flat
+    // plate just in front of the visible movie triangles beneath its entire footprint.
     private val centers = GrabRegion.entries.filter { it.painted }.associateWith { region ->
         val point = surface.handlePoint(region)
-        val projection = reach / (distance - point.z)
-        Vector3(point.x * projection, point.y * projection, depth)
+        point * (CINEMA_VIEW_DISTANCE / (distance - point.z))
     }
 
-    fun center(region: GrabRegion): Vector3 = centers.getValue(region)
+    // Keep the same angular size at every seat. On tightly folded or miniature movies,
+    // shrink only enough to leave a gap between adjacent native interaction rectangles.
+    private val projectedScale: Float = run {
+        var fit = 1f
+        val regions = centers.keys.toList()
+        for ((i, first) in regions.withIndex()) {
+            for (j in i + 1 until regions.size) {
+                val second = regions[j]
+                val delta = centers.getValue(first) - centers.getValue(second)
+                val apartX = 2f * abs(delta.x) / (first.handleWidth + second.handleWidth)
+                val apartY = 2f * abs(delta.y) / (first.handleHeight + second.handleHeight)
+                fit = minOf(fit, .90f * maxOf(apartX, apartY))
+            }
+        }
+        fit
+    }
+
+    private data class Plate(val center: Vector3, val scale: Float)
+    private val plates = centers.mapValues { (region, aim) ->
+        val halfWidth = region.handleWidth * projectedScale * .5f
+        val halfHeight = region.handleHeight * projectedScale * .5f
+        val depth = surface.mesh().frontDepth(distance,
+            (aim.x - halfWidth) / CINEMA_VIEW_DISTANCE, (aim.x + halfWidth) / CINEMA_VIEW_DISTANCE,
+            (aim.y - halfHeight) / CINEMA_VIEW_DISTANCE, (aim.y + halfHeight) / CINEMA_VIEW_DISTANCE,
+            surface.handlePoint(region).z) + GRIP_CLEARANCE
+        val projection = (distance - depth) / CINEMA_VIEW_DISTANCE
+        Plate(Vector3(aim.x * projection, aim.y * projection, depth), projectedScale * projection)
+    }
+    fun center(region: GrabRegion): Vector3 = plates.getValue(region).center
+    fun scale(region: GrabRegion): Float = plates.getValue(region).scale
 
     fun hit(origin: Vector3, direction: Vector3, previous: GrabRegion? = null): GrabRegion? {
-        if (direction.z >= -0.0001f || origin.z <= depth) return null
-        val point = origin + direction * ((depth - origin.z) / direction.z)
         var nearest: GrabRegion? = null
         var best = Float.POSITIVE_INFINITY
-        for ((region, center) in centers) {
+        for ((region, plate) in plates) {
+            val center = plate.center
+            if (abs(direction.z) < .0001f) continue
+            val t = (center.z - origin.z) / direction.z
+            if (t <= 0f) continue
             val extra = if (previous == region) 0.018f else 0f
-            val dx = kotlin.math.abs(point.x - center.x) / ((region.handleWidth * 0.5f + extra) * scale)
-            val dy = kotlin.math.abs(point.y - center.y) / ((HANDLE_HEIGHT * 0.5f + extra) * scale)
+            val dx = abs(origin.x + direction.x * t - center.x) / ((region.handleWidth * 0.5f + extra) * plate.scale)
+            val dy = abs(origin.y + direction.y * t - center.y) / ((region.handleHeight * 0.5f + extra) * plate.scale)
             val score = dx * dx + dy * dy
             if (dx <= 1f && dy <= 1f && score < best) {
                 nearest = region
@@ -232,22 +264,13 @@ internal class HandleLayout(surface: CinemaSurface, distance: Float) {
     }
 }
 
-internal const val HANDLE_HEIGHT = 0.09f
-internal val GrabRegion.handleWidth get() = if (horizontalBar) 0.17f else 0.10f
+internal const val GRIP_CLEARANCE = .002f
+
+internal val GrabRegion.handleWidth get() = if (horizontalBar) .22f else .15f
+internal val GrabRegion.handleHeight get() = .14f
 
 internal fun cinemaMesh(width: Float, height: Float, degrees: Int): CinemaMesh =
     CinemaSurface(width, height, degrees).mesh()
-
-internal fun positionToolbar(
-    screen: Pose,
-    geometry: CinemaSurface,
-    toolbarHeight: Float,
-): Pose {
-    // Reserve the outer bands for a thumb/index pinch, including at the center of the bottom edge.
-    val inset = (geometry.chordHeight * 0.40f - toolbarHeight * 0.5f).coerceIn(0f, 0.24f)
-    val depth = geometry.controlDepth + 0.018f
-    return screen compose Pose(Vector3(0f, -inset, depth))
-}
 
 /** Project on the plane captured on press, including after the aim ray leaves the handle. */
 internal fun dragOnPlane(origin: Vector3, direction: Vector3, start: Vector3): Vector3? {

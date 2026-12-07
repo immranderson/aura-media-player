@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -35,13 +36,14 @@ import androidx.compose.ui.tooling.preview.Preview
 import com.tomdroid.auramediaplayer.cinema.depth.DepthVideoStatus
 import com.tomdroid.auramediaplayer.playback.LocalPlayback
 import com.tomdroid.auramediaplayer.playback.StereoLayout
-import com.tomdroid.auramediaplayer.playerui.PlaybackButton
 import com.tomdroid.auramediaplayer.playerui.HintIconButton
 import com.tomdroid.auramediaplayer.playerui.R as PlayerR
 import com.tomdroid.auramediaplayer.playerui.SeekBar
 import com.tomdroid.auramediaplayer.playerui.TrackButtons
 import com.tomdroid.auramediaplayer.playerui.theme.AuraMediaPlayerTheme
 import kotlin.math.roundToInt
+
+internal val CINEMA_BAR_HEIGHT = 272.dp
 
 @Composable
 internal fun PlaybackBar(
@@ -59,8 +61,8 @@ internal fun PlaybackBar(
     playButton: @Composable () -> Unit,
     skips: @Composable () -> Unit = {},
 ) {
-    Column(Modifier.height(218.dp).fillMaxWidth()) {
-        seekBar(Modifier.fillMaxWidth().height(98.dp))
+    Column(Modifier.height(CINEMA_BAR_HEIGHT).fillMaxWidth()) {
+        seekBar(Modifier.fillMaxWidth().height(108.dp))
         HorizontalDivider()
         Row(
             Modifier.weight(1.15f).fillMaxWidth(),
@@ -69,10 +71,10 @@ internal fun PlaybackBar(
         ) {
             playButton()
             skips()
-            DepthToggleButton(showing3d, onToggleDepth)
+            DepthToggleButton(showing3d, onToggleDepth, Modifier.size(76.dp, 72.dp))
             TrackButtons(onTracks)
         }
-        Row(Modifier.fillMaxWidth().height(58.dp), verticalAlignment = Alignment.CenterVertically,
+        Row(Modifier.fillMaxWidth().height(80.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceEvenly) {
             HintIconButton(if (following) "Stop following" else stringResource(R.string.follow),
                 R.drawable.ic_follow, onFollow, placementEnabled)
@@ -85,7 +87,7 @@ internal fun PlaybackBar(
     }
 }
 
-@Preview(name = "Cinema playback toolbar", widthDp = 620, heightDp = 220)
+@Preview(name = "Cinema playback toolbar", widthDp = 620, heightDp = 272)
 @Composable
 internal fun CinemaToolbarPreview() {
     AuraMediaPlayerTheme {
@@ -97,7 +99,8 @@ internal fun CinemaToolbarPreview() {
                     showing3d = false, onToggleDepth = {},
                     seekBar = { SeekBar(2_880_000L, 6_300_000L, seekable = true, clipRevision = 1,
                         seekTo = {}, modifier = it, largeTarget = true) },
-                    playButton = { PlaybackButton(ended = false, wantsToPlay = true, enabled = true, onToggle = {}) },
+                    playButton = { CinemaTransportButton("Pause", true) {} },
+                    skips = { CinemaTransportButton("−10 s", true) {}; CinemaTransportButton("+10 s", true) {} },
                 )
             }
         }
@@ -427,13 +430,13 @@ internal fun DepthOptions(
 }
 
 @Composable
-private fun DepthToggleButton(showing3d: Boolean, onToggleDepth: (() -> Unit)?) {
+private fun DepthToggleButton(showing3d: Boolean, onToggleDepth: (() -> Unit)?, modifier: Modifier = Modifier) {
     val action = stringResource(when {
         showing3d && onToggleDepth == null -> R.string.depth_native_3d
         showing3d -> R.string.depth_show_2d
         else -> R.string.depth_show_3d
     })
     FilterChip(selected = showing3d, onClick = { onToggleDepth?.invoke() }, enabled = onToggleDepth != null,
-        label = { Text(stringResource(R.string.depth_3d)) },
-        modifier = Modifier.semantics { contentDescription = action })
+        label = { Text(stringResource(R.string.depth_3d), style = MaterialTheme.typography.titleMedium) },
+        modifier = modifier.semantics { contentDescription = action })
 }

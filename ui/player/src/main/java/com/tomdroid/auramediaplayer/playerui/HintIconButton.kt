@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.painterResource
 
@@ -31,13 +30,13 @@ fun HintIconButton(label: String, icon: Int, onClick: () -> Unit, enabled: Boole
         state = rememberTooltipState(),
     ) {
         IconButton(onClick = onClick, enabled = enabled, interactionSource = interactions,
-            modifier = Modifier.size(56.dp),
+            modifier = Modifier.size(76.dp),
             colors = IconButtonDefaults.iconButtonColors(containerColor = when {
                 pressed -> MaterialTheme.colorScheme.secondary
                 hovered -> MaterialTheme.colorScheme.secondaryContainer
-                else -> Color.Transparent
+                else -> MaterialTheme.colorScheme.surfaceVariant
             })) {
-            Icon(painterResource(icon), contentDescription = label)
+            Icon(painterResource(icon), contentDescription = label, modifier = Modifier.size(40.dp))
         }
     }
 }

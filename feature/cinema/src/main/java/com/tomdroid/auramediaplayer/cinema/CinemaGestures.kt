@@ -11,8 +11,6 @@ import androidx.xr.runtime.math.Vector3
 import androidx.xr.scenecore.Entity
 import androidx.xr.scenecore.InputEvent
 import androidx.xr.scenecore.Space
-import androidx.xr.scenecore.SpatialPointerComponent
-import androidx.xr.scenecore.SpatialPointerIcon
 import com.tomdroid.auramediaplayer.spatial.pointAtReach
 import com.tomdroid.auramediaplayer.spatial.smoothingFraction
 import kotlin.math.abs
@@ -82,7 +80,7 @@ internal class CinemaGestures(
     private var rightAim: Vector3? = null
     private var leftGap: Float? = null
     private var rightGap: Float? = null
-    var pointerOverride: SpatialPointerComponent? = null
+    private val jointAims = mutableSetOf<InputEvent.Pointer>()
     private val cursors = mutableMapOf<InputEvent.Pointer, VideoCursor?>()
     private val nativePointerAt = mutableMapOf<InputEvent.Pointer, Long>()
     private val adjustment = ScreenAdjustment()
@@ -208,14 +206,14 @@ internal class CinemaGestures(
                 }
                 return
             }
-            if (contact != JointContact.DOWN || hasNativeInteraction ||
+            if (contact != JointContact.DOWN || hasNativeInteraction || nativeAimActive ||
                 nativeDownAt[side]?.let { now - it < 100L } == true) return
             val aim = openAim ?: tip
             val inverse = screen.pose().inverse
             val origin = inverse.transformPoint(eye)
             val ray = inverse.transformVector(aim - eye)
             if (grabRegion(side, eye, aim) != GrabRegion.VIDEO &&
-                !(overlay.centerVisible && overlay.controlsInteractive && overlay.hitsCenter(origin, ray))) return
+                !(overlay.centerVisible && overlay.controlsInteractive && (overlay.aimsAtPlayback(pointer) || overlay.hitsCenter(origin, ray)))) return
             val press = InputEvent(InputEvent.Source.GAZE_AND_GESTURE, pointer, now, eye, aim, InputEvent.Action.DOWN)
             onVideoInput(press, fromJoints = true)
             if (body?.pointer == pointer || playPointer == pointer) {
@@ -258,7 +256,9 @@ internal class CinemaGestures(
             if (now - down > 140L || down < drag.startedAt - 45L || drag.checkedSecondDown == down) return
             drag.checkedSecondDown = down
             val aim = pinch.openAim ?: return
-            if (grabRegion(side, eye, aim) != GrabRegion.VIDEO) return
+            // This is a fresh second pinch joining an already captured movie. Resolve its
+            // contact without assigning hover or creating another pointer.
+            if (trackedRegion(side, eye, aim) != GrabRegion.VIDEO) return
             val current = screen.pose()
             val hit = screen.localContact(eye, aim, GrabRegion.VIDEO) ?: return
             val tip = if (side == PalmSide.LEFT) left.translation else right.translation
@@ -372,9 +372,20 @@ internal class CinemaGestures(
         if (released && !drag.moved) overlay.toggleOverlay()
     }
 
+    private val nativeAimActive get() = overlay.pointingAtToolbar || hovering.isNotEmpty() ||
+        presses.isNotEmpty() || body?.fromJoints == false || playPress != null && fallbackPointer == null
+
+    private fun clearFallbackAim() {
+        for (pointer in jointAims) {
+            overlay.focusHandle(pointer, null)
+            overlay.highlightPlayback(pointer, false)
+            cursors[pointer]?.pointAt(null)
+        }
+        jointAims.clear()
+    }
+
     fun clearCursor() {
-        val now = SystemClock.uptimeMillis()
-        cursors.values.forEach { it?.pointAt(null, now) }
+        cursors.values.forEach { it?.pointAt(null) }
     }
 
     @SuppressLint("RestrictedApi")
@@ -407,6 +418,14 @@ internal class CinemaGestures(
             }
             return
         }
+        // SceneCore may send the same ray to several intersected entities. Only the
+        // foremost receiver under the system pointer owns hover.
+        if (event.source == InputEvent.Source.HEAD) return
+        val hoverEvent = event.action == InputEvent.Action.HOVER_ENTER || event.action == InputEvent.Action.HOVER_MOVE
+        if (hoverEvent && event.hitInfoList.firstOrNull()?.let { it.inputEntity !== receiver } == true) return
+        if (!fromJoints && (hoverEvent || event.action == InputEvent.Action.DOWN)) {
+            clearFallbackAim()
+        }
         when (event.action) {
             InputEvent.Action.HOVER_ENTER, InputEvent.Action.HOVER_MOVE -> hovering[event.pointerType] = receiver
             InputEvent.Action.HOVER_EXIT -> {
@@ -437,7 +456,7 @@ internal class CinemaGestures(
         val inversePose = screenPose.inverse
         val rayFromHit = reported?.minus(event.origin)?.takeIf { it.length > .0001f }
         val overlaySurface = fromMovieTarget || receiver === overlay.centerButton
-        val eventRay = if (overlaySurface && rayFromHit != null) rayFromHit else event.direction - event.origin
+        val eventRay = rayFromHit ?: (event.direction - event.origin)
         val point = if (overlaySurface) {
             if (event.action == InputEvent.Action.HOVER_EXIT || event.action == InputEvent.Action.CANCEL) null
             else {
@@ -467,16 +486,25 @@ internal class CinemaGestures(
         val localOrigin = inversePose.transformPoint(event.origin)
         val localRay = inversePose.transformVector(eventRay)
         val aimed = if (overlay.gripsVisible && overlay.controlsInteractive && !overlay.expandedControls) {
-            val previous = overlay.aimedHandle(event.pointerType).takeUnless { event.action == InputEvent.Action.DOWN }
-            handle ?: overlay.handles.hit(localOrigin, localRay, previous)?.takeIf { overlay.isHandleMounted(it) }
+            val previous = overlay.aimedHandle(event.pointerType)
+            when (event.action) {
+                InputEvent.Action.HOVER_EXIT, InputEvent.Action.CANCEL -> null
+                InputEvent.Action.DOWN -> previous ?: handle ?: overlay.handles.hit(localOrigin, localRay)
+                else -> overlay.handles.hit(localOrigin, localRay)
+            }?.takeIf(overlay::isHandleMounted)
         } else null
-        val onPlay = overlay.centerVisible && overlay.controlsInteractive && overlay.hitsCenter(localOrigin, localRay)
+        val onToolbar = overlay.hitsToolbar(event.origin, eventRay)
+        val onPlay = overlay.centerVisible && overlay.controlsInteractive &&
+            (event.action == InputEvent.Action.DOWN && overlay.aimsAtPlayback(event.pointerType) ||
+                aimed == null && !onToolbar && overlay.hitsCenter(localOrigin, localRay))
         if (event.action == InputEvent.Action.HOVER_ENTER || event.action == InputEvent.Action.HOVER_MOVE)
             overlay.highlightPlayback(event.pointerType, onPlay)
+        if (event.action == InputEvent.Action.DOWN && overlay.touchingPlaybackControl) return
         if (playPointer == event.pointerType) {
             when (event.action) {
                 InputEvent.Action.UP -> {
                     playPress = null
+                    overlay.highlightPlayback(event.pointerType, false)
                     overlay.tapPlayback()
                 }
                 InputEvent.Action.CANCEL -> playPress = null
@@ -486,7 +514,7 @@ internal class CinemaGestures(
         if (event.action == InputEvent.Action.DOWN) {
             if (playPointer != null) return
             if (!hasNativeInteraction && onPlay && event.source != InputEvent.Source.HEAD &&
-                (receiver === overlay.centerButton || aimed == null)) {
+                (overlay.aimsAtPlayback(event.pointerType) || aimed == null)) {
                 val side = when (event.pointerType) {
                     InputEvent.Pointer.LEFT -> PalmSide.LEFT
                     InputEvent.Pointer.RIGHT -> PalmSide.RIGHT
@@ -505,7 +533,7 @@ internal class CinemaGestures(
             if (zoom == null && event.action == InputEvent.Action.DOWN && handInput &&
                 drag.pointer.handSide() != null && side != null && side != drag.side &&
                 !drag.fromJoints && event.source == drag.source && localHit != null && aimed == null && !onPlay &&
-                !overlay.hitsToolbar(screenPose, event.origin, eventRay)) {
+                !overlay.hitsToolbar(event.origin, eventRay)) {
                 val second = BodyDrag(event.pointerType, side, screenPose, localHit,
                     event.source, Ray(event.origin, eventRay), now, fromJoints = false)
                 startBodyZoom(drag, second, drag.zoomPoint(), second.zoomPoint(), lastHead?.translation, now, tracked = false)
@@ -528,24 +556,26 @@ internal class CinemaGestures(
         }
         if (event.source != InputEvent.Source.HEAD) {
             when (event.action) {
-                InputEvent.Action.DOWN -> if (root.isEnabled() && localHit != null && videoVisible) {
+                InputEvent.Action.DOWN -> if (root.isEnabled() && (localHit != null || aimed != null) && videoVisible) {
+                    val contactPoint = aimed?.let(overlay.handles::center) ?: checkNotNull(localHit)
+                    val worldPoint = screenPose.transformPoint(contactPoint)
                     val side = when (event.pointerType) {
                         InputEvent.Pointer.LEFT -> PalmSide.LEFT
                         InputEvent.Pointer.RIGHT -> PalmSide.RIGHT
-                        else -> defaultPinchSide(leftGap, rightGap, leftAim, rightAim, lastHead?.translation, point)
+                        else -> defaultPinchSide(leftGap, rightGap, leftAim, rightAim, lastHead?.translation, worldPoint)
                     }
                     if (!fromJoints && handInput) {
                         if (jointReleaseAt[side]?.let { now - it in 0..85 } == true) return
                         nativeDownAt[side] = now
                     }
                     val gaze = event.source == InputEvent.Source.GAZE_AND_GESTURE
-                    val position = if (gaze) point else event.origin
+                    val position = if (gaze) worldPoint else event.origin
                     val region = aimed ?: GrabRegion.VIDEO
-                    if (region == GrabRegion.VIDEO && overlay.hitsToolbar(screenPose, event.origin, eventRay)) return
+                    if (region == GrabRegion.VIDEO && overlay.hitsToolbar(event.origin, eventRay)) return
                     if (region == GrabRegion.VIDEO && presses.isEmpty()) {
                         // Capture once on DOWN. The SDK ray remains valid outside the mesh on MOVE.
                         adjustment.reset(cancelPresses = false)
-                        body = BodyDrag(event.pointerType, side, screenPose, localHit,
+                        body = BodyDrag(event.pointerType, side, screenPose, contactPoint,
                             event.source, Ray(event.origin, eventRay), now, fromJoints).also {
                             bindBodyWrist(it, leftGap, rightGap)
                         }
@@ -554,9 +584,9 @@ internal class CinemaGestures(
                     if (region == GrabRegion.VIDEO) return
                     presses.entries.removeAll { it.value.side == side }
                     if (presses.isEmpty()) adjustment.reset(cancelPresses = false)
-                    val startRay = dragOnPlane(localOrigin, localRay, localHit)
-                    val contact = NativePinch(region, gaze, position, displacement = startRay, localContact = localHit)
-                    presses[event.pointerType] = Press(side, screenPose, localHit, contact)
+                    val startRay = dragOnPlane(localOrigin, localRay, contactPoint)
+                    val contact = NativePinch(region, gaze, position, displacement = startRay, localContact = contactPoint)
+                    presses[event.pointerType] = Press(side, screenPose, contactPoint, contact)
                     nativePair = presses.size == 2 && presses.values.all { it.contact.region.corner }
                     updateNativeAdjustment(event, now)
                 }
@@ -583,11 +613,9 @@ internal class CinemaGestures(
 
         }
         val heldHandle = presses[event.pointerType]?.contact?.region?.takeUnless { it == GrabRegion.VIDEO }
-        val focused = if (event.pointerType in presses) heldHandle else aimed.takeUnless { event.action == InputEvent.Action.UP }
+        val focused = if (event.pointerType in presses) heldHandle else aimed.takeUnless { event.action == InputEvent.Action.UP || onPlay || onToolbar }
         overlay.focusHandle(event.pointerType, focused)
-        if (handle == null) pointCursor(event.pointerType, localHit.takeUnless { event.action == InputEvent.Action.UP }, now) else {
-            pointCursor(event.pointerType, null, now)
-        }
+
     }
 
     fun updateHandCursor(eye: Vector3, left: Vector3?, right: Vector3?, leftPinchGap: Float?, rightPinchGap: Float?) {
@@ -604,39 +632,55 @@ internal class CinemaGestures(
         val origin = inverse.transformPoint(eye)
         fun update(pointer: InputEvent.Pointer, hand: Vector3?, gap: Float?) {
             // A stationary native pointer may send no MOVE events. Keep its aim until exit.
-            if (pointer in hovering || pointer in presses) return
+            if (nativeAimActive || pointer in presses) return
             if (nativePointerAt[pointer]?.let { now - it < 140L } == true) return
+            if (hand != null) jointAims.add(pointer) else jointAims.remove(pointer)
             val hit = hand?.let {
                 val ray = (it - eye).toNormalized()
                 val direction = inverse.transformVector(ray)
-                val grip = if (overlay.gripsVisible && overlay.controlsInteractive) overlay.handles.hit(origin, direction, overlay.aimedHandle(pointer)) else null
+                val previousGrip = overlay.aimedHandle(pointer)
+                val closing = gap != null && gap <= 0.024f
+                val keepPlay = closing && overlay.aimsAtPlayback(pointer) && overlay.centerVisible
+                val grip = if (overlay.gripsVisible && overlay.controlsInteractive && !keepPlay) {
+                    if (closing && previousGrip != null) previousGrip else overlay.handles.hit(origin, direction)
+                } else null
                 // Closing the fingers shifts the index ray. A new corner must be aimed at before contact.
                 if (grip?.corner != true || grip == overlay.aimedHandle(pointer) || gap == null || gap > 0.024f) {
-                    overlay.focusHandle(pointer, grip)
+                    val panel = !(closing && (previousGrip != null || keepPlay)) && overlay.hitsToolbar(eye, ray)
+                    val play = !panel && grip == null && overlay.controlsInteractive && overlay.centerVisible &&
+                        (keepPlay || overlay.hitsCenter(origin, direction))
+                    overlay.highlightPlayback(pointer, play)
+                    overlay.focusHandle(pointer, grip.takeUnless { panel })
                 } else {
                     overlay.focusHandle(pointer, null)
                 }
-                if (grip != null || overlay.hitsControlPanel(screenPose, eye, ray)) null else geometry.hit(origin, direction)
+                when {
+                    overlay.hitsToolbar(eye, ray) -> null
+                    keepPlay || overlay.aimsAtPlayback(pointer) -> origin + direction * ((overlay.centerDepth() - origin.z) / direction.z)
+                    grip != null -> origin + direction * ((overlay.handles.center(grip).z - origin.z) / direction.z)
+                    else -> geometry.hit(origin, direction)
+                }
             }
-            if (hand == null) overlay.focusHandle(pointer, null)
-            pointCursor(pointer, hit, now)
+            if (hand == null) {
+                overlay.focusHandle(pointer, null)
+                overlay.highlightPlayback(pointer, false)
+            }
+            pointCursor(pointer, hit)
         }
         update(InputEvent.Pointer.LEFT, left, leftPinchGap)
         update(InputEvent.Pointer.RIGHT, right, rightPinchGap)
     }
 
-    private fun pointCursor(pointer: InputEvent.Pointer, point: Vector3?, now: Long) {
+    private fun pointCursor(pointer: InputEvent.Pointer, point: Vector3?) {
         if (isClosed() || !videoVisible) return
         if (point != null) {
             if (pointer !in cursors) {
                 cursors[pointer] = runCatching { VideoCursor.create(session, root) }
                     .onFailure { Log.d(TAG, "Using the system video pointer", it) }.getOrNull()
-                if (cursors[pointer] != null) {
-                    runCatching { pointerOverride?.spatialPointerIcon = SpatialPointerIcon.NONE }
-                }
+
             }
         }
-        cursors[pointer]?.pointAt(point, now)
+        cursors[pointer]?.pointAt(point)
     }
 
     fun nativePinch(side: PalmSide): NativePinch? = presses.values.firstOrNull { it.side == side }?.contact
@@ -654,13 +698,20 @@ internal class CinemaGestures(
 
     fun grabRegion(side: PalmSide, eye: Vector3, point: Vector3): GrabRegion? {
         val pointer = if (side == PalmSide.LEFT) InputEvent.Pointer.LEFT else InputEvent.Pointer.RIGHT
+        if (nativeAimActive) return overlay.aimedHandle(pointer)
+        return trackedRegion(side, eye, point)
+    }
+
+    private fun trackedRegion(side: PalmSide, eye: Vector3, point: Vector3): GrabRegion? {
+        val pointer = if (side == PalmSide.LEFT) InputEvent.Pointer.LEFT else InputEvent.Pointer.RIGHT
         val screenPose = screen.pose()
         val local = screenPose.inverse
         val ray = (point - eye).toNormalized()
         val localOrigin = local.transformPoint(eye)
         val localRay = local.transformVector(ray)
-        if ((overlay.centerVisible && overlay.controlsInteractive && overlay.hitsCenter(localOrigin, localRay)) ||
-            overlay.hitsToolbar(screenPose, eye, ray)) return null
+        if (overlay.gripsVisible && overlay.controlsInteractive) overlay.aimedHandle(pointer)?.let { return it }
+        if ((overlay.centerVisible && overlay.controlsInteractive && (overlay.aimsAtPlayback(pointer) || overlay.hitsCenter(localOrigin, localRay))) ||
+            overlay.hitsToolbar(eye, ray)) return null
         if (overlay.gripsVisible && overlay.controlsInteractive) {
             val grip = overlay.handles.hit(localOrigin, localRay, overlay.aimedHandle(pointer))
             if (grip != null && overlay.isHandleMounted(grip)) return grip
@@ -669,6 +720,11 @@ internal class CinemaGestures(
     }
 
     fun clearHover() {
+        clearFallbackAim()
+        for (pointer in hovering.keys) {
+            overlay.highlightPlayback(pointer, false)
+            overlay.focusHandle(pointer, null)
+        }
         hovering.clear()
     }
 

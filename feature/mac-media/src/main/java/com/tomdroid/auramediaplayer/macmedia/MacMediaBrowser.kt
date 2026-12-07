@@ -91,7 +91,8 @@ fun MacMediaBrowser(onOpen: (SharedMacMedia) -> Unit, onClose: () -> Unit) {
             }
         },
         downloads = model.downloads.collectAsStateWithLifecycle().value,
-        downloadStatus = model.downloadStatus.collectAsStateWithLifecycle().value,
+        transfers = model.transfers.collectAsStateWithLifecycle().value,
+        onRetry = model::retry,
         onSave = model::save,
         onRemove = model::remove,
         onSaved = { selected ->
@@ -102,6 +103,7 @@ fun MacMediaBrowser(onOpen: (SharedMacMedia) -> Unit, onClose: () -> Unit) {
             onOpen(SharedMacMedia(Uri.parse(selected.uri), selected.title, false, siblings))
         },
         isSaved = model::saved,
+        uriFor = model::uriFor,
         onItem = { model.open(it)?.let(onOpen) },
     )
 }

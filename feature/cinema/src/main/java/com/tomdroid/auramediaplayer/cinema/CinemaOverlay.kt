@@ -44,7 +44,7 @@ internal class CinemaOverlay(
     private var controlsActiveAt = if (pinchOnly) -10000L else SystemClock.uptimeMillis()
     private var overControls = false
     private var toolbarTouchAt: Long? = null
-    val touchingPlaybackControl get() = toolbarTouchAt?.let { SystemClock.uptimeMillis() - it < 1500L } == true
+    val touchingPlaybackControl get() = toolbarTouchAt != null
 
     fun onControlTouch(active: Boolean) {
         toolbarTouchAt = if (active && controlsInteractive) SystemClock.uptimeMillis() else null
@@ -64,6 +64,7 @@ internal class CinemaOverlay(
     private var fadeFrom = controlsAlpha
     private var closeOverlayContent = false
     private val grips = mutableMapOf<GrabRegion, SurfaceEntity>()
+    private var gripLayer: CinemaGripLayer? = null
     var gripsVisible = false
         private set
     private val handlesAvailable get() = !expandedControls && videoVisible
@@ -79,13 +80,28 @@ internal class CinemaOverlay(
     private var recoveredControlsPose: Pose? = null
     val controlsRecalled get() = recoveredControlsPose != null
     private var controlSize: FloatSize2d? = null
+    private var viewerAnchor: Pose? = null
+    private var lastViewer: Pose? = null
+    private var toolbarPose = Pose.Identity
+
+    fun observeViewer(head: Pose) {
+        lastViewer = head
+        if (controlsVisible && viewerAnchor == null) {
+            viewerAnchor = head
+            updateControlsPose()
+        }
+    }
 
     fun mountHandles() {
-        for (region in GrabRegion.entries.filter { it.painted && (curveAvailable || !it.bends) }) {
+        val regions = GrabRegion.entries.filter { it.painted && (curveAvailable || !it.bends) }
+        gripLayer = runCatching { CinemaGripLayer.create(session, root, regions, handles) }
+            .onFailure { Log.w(TAG, "Using individual grip surfaces", it) }.getOrNull()
+        gripLayer?.node?.setAlpha(controlsAlpha)
+        for (region in regions) {
             runCatching {
-                val grip = edgeGrip(session, root, region)
+                val grip = edgeGrip(session, root, region, inputOnly = gripLayer != null)
                 grips[region] = grip
-                grip.setAlpha(controlsAlpha)
+                grip.setAlpha(if (gripLayer != null) 1f else controlsAlpha)
                 grip.addComponent(InteractableComponent.create(session) { onInput(it, grip, region) })
                 grip.useCinemaCirclePointer(session)
             }.onFailure { Log.w(TAG, "Could not create $region handle", it) }
@@ -100,7 +116,6 @@ internal class CinemaOverlay(
         curveAvailable = canCurve
         layoutGrips()
         layoutCenterButton()
-        updateControlsPose()
     }
 
     fun showVideo(visible: Boolean) {
@@ -126,6 +141,8 @@ internal class CinemaOverlay(
         // The recalled panel may be parented to activity space rather than the screen.
         controls?.let(::detachControls)
         detachCenterButton()
+        gripLayer?.node?.detachFromScene()
+        gripLayer = null
         grips.values.forEach { it.detachFromScene() }
         grips.clear()
     }
@@ -139,6 +156,7 @@ internal class CinemaOverlay(
         check(node.addComponent(InteractableComponent.create(session) { onInput(it, node, null) }))
         node.useCinemaCirclePointer(session)
         layoutCenterButton()
+        updateControlsPose()
         updateGrips()
         true
     }.onFailure {
@@ -148,6 +166,8 @@ internal class CinemaOverlay(
 
     private var showsPause = false
     private val aimedAtPlay = mutableSetOf<InputEvent.Pointer>()
+    fun aimsAtPlayback(pointer: InputEvent.Pointer) = pointer in aimedAtPlay
+
     fun highlightPlayback(pointer: InputEvent.Pointer, aimed: Boolean) {
         val wasActive = aimedAtPlay.isNotEmpty()
         if (aimed) aimedAtPlay.add(pointer) else aimedAtPlay.remove(pointer)
@@ -169,12 +189,12 @@ internal class CinemaOverlay(
         centerVisible = false
     }
 
-    private fun centerDepth() = geometry.controlDepth + 0.024f
+    internal fun centerDepth() = geometry.controlDepth + 0.024f
 
     private fun layoutCenterButton() {
         val panel = centerButton ?: return
         val z = centerDepth()
-        buttonDiameter = minOf(geometry.chordHeight * 0.25f, geometry.chordWidth * 0.34f, 0.18f) * (1f - z / viewDistance)
+        buttonDiameter = minOf(geometry.chordHeight * .35f, geometry.chordWidth * .42f, .25f * viewDistance / CINEMA_VIEW_DISTANCE) * (1f - z / viewDistance)
         panel.setScale(buttonDiameter)
         panel.setPose(Pose(Vector3(0f, 0f, z)))
     }
@@ -196,6 +216,8 @@ internal class CinemaOverlay(
             }
         }
     }
+
+    val pointingAtToolbar get() = controls != null && controlsInteractive && (overControls || touchingPlaybackControl)
 
     fun hoverControls(active: Boolean) {
         if (!revealOnPinchOnly && active && !overControls) wakeControls()
@@ -236,6 +258,7 @@ internal class CinemaOverlay(
         val targetAlpha = if (active) 1f else 0f
         if (controlsInteractive != active) {
             controlsInteractive = active
+            if (active) { viewerAnchor = lastViewer; updateControlsPose() }
             fadeFrom = controlsAlpha
             fadeStarted = now
             controlsAnimating = fadeFrom != targetAlpha
@@ -251,7 +274,7 @@ internal class CinemaOverlay(
                 controlsAlpha = alpha
                 controls?.setAlpha(alpha)
                 centerButton?.setAlpha(alpha * .78f)
-                grips.values.forEach { it.setAlpha(alpha) }
+                gripLayer?.node?.setAlpha(alpha) ?: grips.values.forEach { it.setAlpha(alpha) }
             }
             if (progress == 1f) controlsAnimating = false
         }
@@ -260,6 +283,7 @@ internal class CinemaOverlay(
             controlsVisible = visible
             controls?.setEnabled(visible)
             if (!visible) {
+                viewerAnchor = null
                 overControls = false
                 if (recoveredControlsPose != null) {
                     recoveredControlsPose = null
@@ -275,7 +299,7 @@ internal class CinemaOverlay(
     }
 
     fun attachControls(view: View, pixels: IntSize2d): PanelEntity =
-        PanelEntity.create(session, view, pixels, "Playback controls", parent = root).also {
+        PanelEntity.create(session, view, pixels, "Playback controls", parent = scene.activitySpace).also {
             controls = it
             panelPixels = pixels
             it.setEnabled(controlsVisible)
@@ -310,6 +334,7 @@ internal class CinemaOverlay(
 
     private fun layoutGrips() {
         handles = HandleLayout(geometry, viewDistance)
+        gripLayer?.layout(handles)
         for ((region, grip) in grips) {
             grip.setPose(Pose(handles.center(region)))
             styleHandle(region)
@@ -332,8 +357,10 @@ internal class CinemaOverlay(
             active -> GripStyle.HOVER
             else -> GripStyle.IDLE
         }
-        if (paintedStates.put(region, style) != style) paintGrip(grip, region, style)
-        grip.setScale(handles.scale)
+        if (paintedStates.put(region, style) != style) {
+            gripLayer?.style(region, style) ?: paintGrip(grip, region, style)
+        }
+        grip.setScale(handles.scale(region))
     }
 
     fun updateGrips() {
@@ -353,6 +380,7 @@ internal class CinemaOverlay(
                 aimedHandles.clear()
                 grips.keys.forEach(::styleHandle)
             }
+            gripLayer?.node?.setEnabled(visible)
             grips.forEach { (region, grip) -> grip.setEnabled(visible && (!region.bends || curveAvailable)) }
             gripsVisible = visible
         }
@@ -362,21 +390,15 @@ internal class CinemaOverlay(
         val panel = controls ?: return
         val native = panel.size
         if (native.width <= 0f || native.height <= 0f) return
-        val recoveredPose = recoveredControlsPose
-        val widthLimit = if (recoveredPose != null) .95f else geometry.width * .84f
-        val heightLimit = if (expandedControls || recoveredPose != null) .65f else geometry.chordHeight * .49f
-        val factor = minOf(widthLimit / native.width, heightLimit / native.height, .95f / native.width)
+        val factor = if (recoveredControlsPose != null) minOf(1.05f / native.width, .70f / native.height)
+            else minOf(.72f / native.width, .50f / native.height)
         val size = FloatSize2d(native.width * factor, native.height * factor)
         controlSize = size
-        val parent = if (recoveredPose != null) scene.activitySpace else root
-        if (panel.parent !== parent) panel.parent = parent
         panel.setScale(factor)
-        panel.setPose(recoveredPose ?: controlPose(Pose.Identity, size))
-    }
-
-    private fun controlPose(screen: Pose, size: FloatSize2d): Pose {
-        val pose = positionToolbar(Pose.Identity, geometry, size.height)
-        return screen compose if (expandedControls) Pose(Vector3(0f, 0f, pose.translation.z)) else pose
+        val view = viewerAnchor ?: lastViewer
+        toolbarPose = recoveredControlsPose ?: if (view != null) playbackDockPose(view, size.height, expandedControls)
+            else scene.mainPanelEntity.getPose(Space.ACTIVITY)
+        panel.setPose(toolbarPose)
     }
 
     fun hitsCenter(origin: Vector3, direction: Vector3): Boolean {
@@ -389,14 +411,13 @@ internal class CinemaOverlay(
     fun hitsControlPanel(screenPose: Pose, eye: Vector3, ray: Vector3): Boolean {
         val local = screenPose.inverse
         return centerVisible && controlsInteractive && hitsCenter(local.transformPoint(eye), local.transformVector(ray)) ||
-            hitsToolbar(screenPose, eye, ray)
+            hitsToolbar(eye, ray)
     }
 
-    fun hitsToolbar(screenPose: Pose, eye: Vector3, ray: Vector3): Boolean {
+    fun hitsToolbar(eye: Vector3, ray: Vector3): Boolean {
         if (!controlsInteractive) return false
         val size = controlSize ?: return false
-        val toolbar = recoveredControlsPose ?: controlPose(screenPose, size)
-        val toolbarInverse = toolbar.inverse
+        val toolbarInverse = toolbarPose.inverse
         val barOrigin = toolbarInverse.transformPoint(eye)
         val barRay = toolbarInverse.transformVector(ray)
         if (barOrigin.z <= 0f || barRay.z >= -0.0001f) return false

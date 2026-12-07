@@ -33,11 +33,35 @@ class DirectScreenControlsTest {
     }
 
     @Test
+    fun largerGripsRemainSeparateAtDifferentSeatsAndCurvatures() {
+        val reference = HandleLayout(CinemaSurface(2f, 1.2f, 0), 1.5f)
+        val farther = HandleLayout(CinemaSurface(4f, 2.4f, 0, 3f), 3f)
+        assertEquals(reference.scale(GrabRegion.UPPER_RIGHT) / (1.5f - reference.center(GrabRegion.UPPER_RIGHT).z),
+            farther.scale(GrabRegion.UPPER_RIGHT) / (3f - farther.center(GrabRegion.UPPER_RIGHT).z), .001f)
+        assertTrue(reference.scale(GrabRegion.UPPER_RIGHT) * GrabRegion.UPPER_RIGHT.handleWidth > .14f)
+        for (width in listOf(.38f, 1.15f, 3f)) {
+            for (bend in listOf(-180, 0, 95, 360)) {
+                val grips = HandleLayout(CinemaSurface(width, width * .56f, bend, verticalDegrees = 35), 1.5f)
+                val regions = GrabRegion.entries.filter { it.painted }
+                for ((i, a) in regions.withIndex()) for (b in regions.drop(i + 1)) {
+                    fun project(r: GrabRegion) = 1f / (1.5f - grips.center(r).z)
+                    val delta = grips.center(a) * project(a) - grips.center(b) * project(b)
+                    val sa = grips.scale(a) * project(a)
+                    val sb = grips.scale(b) * project(b)
+                    assertTrue("Hit rectangles overlap for $a and $b at $bend degrees",
+                        kotlin.math.abs(delta.x) > (a.handleWidth * sa + b.handleWidth * sb) / 2 ||
+                        kotlin.math.abs(delta.y) > (a.handleHeight * sa + b.handleHeight * sb) / 2)
+                }
+            }
+        }
+    }
+
+    @Test
     fun aSmallAimShiftAtPinchTimeKeepsTheHighlightedHandle() {
         val handles = HandleLayout(CinemaSurface(1.15f, 0.65f, 75), 1.5f)
         val eye = Vector3(0f, 0f, 1.5f)
         val edge = handles.center(GrabRegion.CURVE)
-        val near = edge + Vector3((GrabRegion.CURVE.handleWidth / 2 + 0.009f) * handles.scale, 0f, 0f)
+        val near = edge + Vector3((GrabRegion.CURVE.handleWidth / 2 + 0.009f) * handles.scale(GrabRegion.CURVE), 0f, 0f)
         assertNull(handles.hit(eye, near - eye))
         assertEquals(GrabRegion.CURVE, handles.hit(eye, near - eye, GrabRegion.CURVE))
         assertNull(handles.hit(eye, Vector3.Forward, GrabRegion.CURVE))
@@ -112,14 +136,33 @@ class DirectScreenControlsTest {
     }
 
     @Test
-    fun controlsShareTheAngledScreensCoordinateFrame() {
-        val screen = Pose(Vector3(0.3f, 0.1f, -2f), Quaternion.fromAxisAngle(Vector3.Up, 35f))
-        val shape = CinemaSurface(6f, 3.375f, 110)
-        val bar = positionToolbar(screen, shape, 0.10f)
-        val local = screen.inverse compose bar
-        assertEquals(0f, local.translation.x, 0.001f)
-        assertEquals(-0.24f, local.translation.y, 0.001f)
-        assertTrue(local.translation.z > shape.depthAt(0.4f))
-        assertTrue(Quaternion.angle(bar.rotation, screen.rotation) < 0.01f)
+    fun toolbarUsesTheViewerFrameAndKeepsAConstantReach() {
+        val head = Pose(Vector3(.3f, .1f, -2f), Quaternion.fromAxisAngle(Vector3.Up, 35f))
+        val local = head.inverse compose playbackDockPose(head, .3f, false)
+        assertEquals(0f, local.translation.x, .001f)
+        assertEquals(-.27f, local.translation.y, .001f)
+        assertEquals(-1.05f, local.translation.z, .001f)
+        assertTrue(Quaternion.angle(local.rotation, Quaternion.Identity) < .01f)
+    }
+
+    @Test
+    fun flatPlatesClearTheMovieAcrossTheirVisibleArea() {
+        val eye = Vector3(0f, 0f, 1.5f)
+        for ((horizontal, vertical) in listOf(0 to 0, 100 to 65, -160 to -65, 240 to 100)) {
+            val shape = CinemaSurface(1.6f, .90f, horizontal, verticalDegrees = vertical)
+            val handles = HandleLayout(shape, eye.z)
+            for (region in GrabRegion.entries.filter { it.painted }) {
+                val center = handles.center(region)
+                if (horizontal == 0 && vertical == 0) assertEquals(GRIP_CLEARANCE, center.z, 1e-5f)
+                for (u in listOf(-.5f, 0f, .5f)) for (v in listOf(-.5f, 0f, .5f)) {
+                    val point = center + Vector3(u * region.handleWidth, v * region.handleHeight, 0f) * handles.scale(region)
+                    for (eyeX in listOf(-.036f, .036f)) {
+                        val pupil = Vector3(eyeX, 0f, eye.z)
+                        val hit = shape.hit(pupil, point - pupil) ?: continue
+                        assertTrue("Movie intersects $region at $horizontal/$vertical for eye $eyeX", point.z > hit.z)
+                    }
+                }
+            }
+        }
     }
 }

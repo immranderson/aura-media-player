@@ -66,6 +66,7 @@ internal class MovieHitTargets(
         }
         try {
             node.setPose(tile.pose)
+            node.useCinemaCirclePointer(session)
             check(node.addComponent(InteractableComponent.create(session) { onEvent(it, node) }))
             return Target(node, tile.size, tile.pose)
         } catch (error: RuntimeException) {

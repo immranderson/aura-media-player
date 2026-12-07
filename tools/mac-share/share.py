@@ -55,11 +55,26 @@ def private_ipv4(value):
 
 
 def detect_host():
-    route = subprocess.check_output(["/sbin/route", "-n", "get", "default"], text=True)
-    interface = re.search(r"^\s*interface:\s*(\S+)", route, re.M)
-    if not interface:
-        raise ValueError("Connect the Mac to your local network, or pass --host.")
-    return private_ipv4(subprocess.check_output(["/usr/sbin/ipconfig", "getifaddr", interface[1]], text=True).strip())
+    def probe(*command):
+        result = subprocess.run(command, capture_output=True, text=True)
+        return result.stdout.strip() if result.returncode == 0 else ""
+
+    route = probe("/sbin/route", "-n", "get", "default")
+    default = re.search(r"^\s*interface:\s*(\S+)", route, re.M)
+    candidates = [default[1]] if default else []
+    candidates.extend(probe("/usr/sbin/ipconfig", "getiflist").split())
+    for interface in dict.fromkeys(candidates):
+        # A VPN can own the default route and even have its own private IPv4.
+        # Advertise an address on a LAN interface that the glasses can reach.
+        if not re.fullmatch(r"(?:en|bridge|bond|vlan)\d+", interface):
+            continue
+        address = probe("/usr/sbin/ipconfig", "getifaddr", interface)
+        try:
+            return private_ipv4(address)
+        except ValueError:
+            continue
+    raise ValueError("Connect your Mac to the same Wi-Fi or Ethernet network as your Aura, "
+                     "then choose Start Sharing. A private IPv4 address is required.")
 
 
 def choose_folder():
@@ -418,7 +433,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self.error(404, "Media unavailable")
             size = info.st_size
             start, end, status = 0, size - 1, HTTPStatus.OK
+            identity = f"{info.st_dev}:{info.st_ino}:{size}:{info.st_mtime_ns}:{info.st_ctime_ns}"
+            etag = '"' + hashlib.sha256(identity.encode("ascii")).hexdigest() + '"'
             requested = self.headers.get("Range")
+            if self.headers.get("If-Range", etag) != etag:
+                requested = None
             if requested is not None:
                 window = re.fullmatch(r"bytes=([0-9]{1,19})-([0-9]{0,19})", requested)
                 if window:
@@ -426,6 +445,7 @@ class Handler(BaseHTTPRequestHandler):
                     end = min(end, int(window[2])) if window[2] else end
                 if not window or start > end:
                     self.send_response(416)
+                    self.send_header("ETag", etag)
                     self.send_header("Content-Range", f"bytes */{size}")
                     self.send_header("Content-Length", "0")
                     self.end_headers()
@@ -437,6 +457,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", match[1])
             self.send_header("Content-Length", str(remaining))
             self.send_header("Accept-Ranges", "bytes")
+            self.send_header("ETag", etag)
             self.send_header("Cache-Control", "no-store")
             if status == HTTPStatus.PARTIAL_CONTENT:
                 self.send_header("Content-Range", f"bytes {start}-{end}/{size}")

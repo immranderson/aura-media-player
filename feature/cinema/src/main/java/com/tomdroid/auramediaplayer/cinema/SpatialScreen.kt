@@ -230,7 +230,7 @@ internal class SpatialScreen(
         root.setEnabled(false)
         updateShape()
         overlay.mountHandles()
-        gestures.pointerOverride = picture.entity.useCinemaCirclePointer(session)
+        picture.entity.useCinemaCirclePointer(session)
         movable.addMoveListener(moveListener)
         attachVideoInput()
         updateMovable()
@@ -251,6 +251,7 @@ internal class SpatialScreen(
     fun setStereo(layout: StereoLayout) = picture.setStereo(layout)
 
     internal val centerButton get() = overlay.centerButton
+    internal fun highlightedHandle(pointer: InputEvent.Pointer) = overlay.aimedHandle(pointer)
     fun attachCenterButton(onTap: () -> Unit) = overlay.attachCenterButton(onTap)
     fun updateCenterButton(pause: Boolean, description: String) = overlay.updateCenterButton(pause, description)
     fun detachCenterButton() = overlay.detachCenterButton()
@@ -283,7 +284,10 @@ internal class SpatialScreen(
 
     fun onControlTouch(active: Boolean) = overlay.onControlTouch(active)
     fun wakeControls() = overlay.wakeControls()
-    fun hoverControls(active: Boolean) = overlay.hoverControls(active)
+    fun hoverControls(active: Boolean) {
+        overlay.hoverControls(active)
+        if (active) gestures.clearHover()
+    }
     fun toggleOverlay(now: Long = SystemClock.uptimeMillis()) = overlay.toggleOverlay(now)
     fun recallControls() = overlay.recallControls(lastHead)
     fun hideControls() = overlay.hideControls()
@@ -400,6 +404,7 @@ internal class SpatialScreen(
         if (closed) return
         if (head != null) {
             lastHead = head
+            overlay.observeViewer(head)
             centerReticle?.let {
                 it.setPose(reticlePose(head), Space.ACTIVITY)
                 it.setEnabled(true)

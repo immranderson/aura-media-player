@@ -4,6 +4,11 @@ import androidx.compose.foundation.AndroidExternalSurface
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -284,6 +289,7 @@ fun SeekBar(playback: LocalPlayback, modifier: Modifier = Modifier, largeTarget:
     SeekBar(playback.position, playback.duration, playback.seekable, playback.openSequence, playback::seekTo, modifier, largeTarget)
 }
 
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun SeekBar(
     position: Long,
@@ -298,9 +304,40 @@ fun SeekBar(
     val hovering by interaction.collectIsHoveredAsState()
     val seekLabel = stringResource(R.string.seek_video)
     var seekFraction by remember(clipRevision) { mutableStateOf<Float?>(null) }
+    val currentSeek by rememberUpdatedState(seekTo)
+    val layoutDirection = androidx.compose.ui.platform.LocalLayoutDirection.current
+    val xrSeek = if (largeTarget && seekable && duration > 0) Modifier.pointerInput(clipRevision, duration, layoutDirection) {
+        try {
+            awaitEachGesture {
+                val down = awaitFirstDown(pass = PointerEventPass.Initial)
+                down.consume()
+                val inset = 24.dp.toPx()
+                fun fraction(x: Float): Float {
+                    val value = ((x - inset) / (size.width - inset * 2).coerceAtLeast(1f)).coerceIn(0f, 1f)
+                    return if (layoutDirection == androidx.compose.ui.unit.LayoutDirection.Rtl) 1f - value else value
+                }
+                var selected = fraction(down.position.x)
+                seekFraction = selected
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                    if (change.isConsumed) break
+                    change.consume()
+                    if (!change.pressed) {
+                        currentSeek((selected * duration).roundToLong())
+                        break
+                    }
+                    selected = fraction(change.position.x)
+                    seekFraction = selected
+                }
+                seekFraction = null
+            }
+        } finally { seekFraction = null }
+    } else Modifier
     val elapsed = seekFraction?.let { (it * duration).roundToLong() } ?: position
     Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(formatTime(elapsed), style = MaterialTheme.typography.labelMedium)
+        val timeStyle = if (largeTarget) MaterialTheme.typography.titleMedium else MaterialTheme.typography.labelMedium
+        Text(formatTime(elapsed), style = timeStyle)
         Slider(
             value = seekFraction ?: if (duration > 0) (elapsed.toFloat() / duration).coerceIn(0f, 1f) else 0f,
             onValueChange = { seekFraction = it },
@@ -309,12 +346,19 @@ fun SeekBar(
                 seekFraction = null
             },
             enabled = seekable && duration > 0,
-            modifier = Modifier.weight(1f).then(if (largeTarget) Modifier.height(98.dp).hoverable(interaction)
+            interactionSource = interaction,
+            thumb = {
+                if (largeTarget) {
+                    androidx.compose.material3.SliderDefaults.Thumb(interaction, enabled = seekable && duration > 0,
+                        thumbSize = androidx.compose.ui.unit.DpSize(28.dp, 48.dp))
+                } else androidx.compose.material3.SliderDefaults.Thumb(interaction, enabled = seekable && duration > 0)
+            },
+            modifier = Modifier.weight(1f).then(if (largeTarget) Modifier.height(108.dp).then(xrSeek).hoverable(interaction)
                 .background(if (hovering) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant,
                     RoundedCornerShape(12.dp)).padding(horizontal = 10.dp) else Modifier)
                 .semantics { contentDescription = seekLabel },
         )
-        Text(formatTime(duration), style = MaterialTheme.typography.labelMedium)
+        Text(formatTime(duration), style = timeStyle)
     }
 }
 

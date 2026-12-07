@@ -1,6 +1,5 @@
 package com.tomdroid.auramediaplayer.cinema
 
-import com.tomdroid.auramediaplayer.spatial.smoothingFraction
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Path
@@ -20,23 +19,17 @@ import androidx.xr.scenecore.SurfaceEntity
 /** A non-interactive video overlay. The system pointer still owns input and hit testing. */
 internal class VideoCursor private constructor(private val node: SurfaceEntity) {
     private var position: Vector3? = null
-    private var time = 0L
 
-    fun pointAt(hit: Vector3?, now: Long) {
+    fun pointAt(hit: Vector3?) {
         if (hit == null) {
             if (position != null) node.setEnabled(false)
             position = null
             return
         }
         val desired = hit + Vector3(0f, 0f, 0.009f)
-        val previous = position
-        val next = if (previous == null) desired else {
-            previous + (desired - previous) * smoothingFraction(now - time, 26f)
-        }
-        time = now
-        position = next
-        node.setPose(Pose(next))
-        if (previous == null) node.setEnabled(true)
+        node.setPose(Pose(desired))
+        if (position == null) node.setEnabled(true)
+        position = desired
     }
 
     companion object {
@@ -57,10 +50,10 @@ internal class VideoCursor private constructor(private val node: SurfaceEntity) 
 }
 
 /** The transparent padding around each painted icon is part of its native pinch target. */
-internal fun edgeGrip(session: Session, parent: Entity, region: GrabRegion): SurfaceEntity {
+internal fun edgeGrip(session: Session, parent: Entity, region: GrabRegion, inputOnly: Boolean): SurfaceEntity {
     val pixels = IntSize2d(if (region.horizontalBar) 188 else 112, 100)
-    return paintedOverlay(session, parent, FloatSize2d(region.handleWidth, HANDLE_HEIGHT), pixels) {
-        drawGrip(it, region, GripStyle.IDLE)
+    return paintedOverlay(session, parent, FloatSize2d(region.handleWidth, region.handleHeight), if (inputOnly) IntSize2d(16, 16) else pixels) {
+        if (inputOnly) it.drawColor(0x01000000) else drawGrip(it, region, GripStyle.IDLE)
     }
 }
 
@@ -77,14 +70,22 @@ internal fun paintGrip(node: SurfaceEntity, region: GrabRegion, style: GripStyle
     }
 }
 
-private fun drawGrip(canvas: Canvas, region: GrabRegion, style: GripStyle) {
-    val cx = canvas.width * 0.5f
-    val cy = canvas.height * 0.5f
+internal fun drawGrip(canvas: Canvas, region: GrabRegion, style: GripStyle,
+    width: Float = canvas.width.toFloat(), height: Float = canvas.height.toFloat()) {
+    val cx = width * .5f
+    val cy = height * .5f
     canvas.translate(cx, cy)
     val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
     }
+    // The visible plate shows where a pinch will land, even before a hand hovers.
+    paint.color = when (style) {
+        GripStyle.IDLE -> 0xb51b1b1b.toInt()
+        GripStyle.HOVER -> 0xe6324248.toInt()
+        GripStyle.HELD -> 0xef245565.toInt()
+    }
+    canvas.drawRoundRect(-cx + 2f, -cy + 2f, cx - 2f, cy - 2f, 18f, 18f, paint)
     val ink = when (style) {
         GripStyle.IDLE -> Color.WHITE
         GripStyle.HOVER -> 0xffb8f3ff.toInt()
@@ -92,8 +93,7 @@ private fun drawGrip(canvas: Canvas, region: GrabRegion, style: GripStyle) {
     }
     val path = Path()
     if (region.bends) {
-        paint.color = 0xe515181b.toInt()
-        canvas.drawRoundRect(-24f, -32f, 24f, 32f, 14f, 14f, paint)
+        canvas.scale(1.45f, 1.45f)
         path.moveTo(-12f, -6f)
         path.quadTo(0f, 1f, 12f, -6f)
         path.lineTo(12f, 8f)
@@ -104,21 +104,23 @@ private fun drawGrip(canvas: Canvas, region: GrabRegion, style: GripStyle) {
         path.moveTo(-5f, 20f); path.lineTo(0f, 24f); path.lineTo(5f, 20f)
     } else if (region.corner) {
         canvas.scale(2 * region.x, -2 * region.y)
-        path.moveTo(-21f, 0f)
+        canvas.translate(17f, 17f)
+        path.moveTo(-36f, 0f)
         path.lineTo(-6f, 0f)
         path.quadTo(0f, 0f, 0f, -6f)
-        path.lineTo(0f, -21f)
+        path.lineTo(0f, -36f)
     } else {
         if (!region.horizontalBar) canvas.rotate(90f)
-        path.moveTo(-24f, 0f)
-        path.lineTo(24f, 0f)
+        val halfBar = if (region.horizontalBar) cx * .70f else cy * .66f
+        path.moveTo(-halfBar, 0f)
+        path.lineTo(halfBar, 0f)
     }
     paint.style = Paint.Style.STROKE
     paint.color = 0xe514171a.toInt()
     paint.strokeWidth = if (style == GripStyle.IDLE) 9f else 14f
     canvas.drawPath(path, paint)
     paint.color = ink
-    paint.strokeWidth = when (style) { GripStyle.IDLE -> 4f; GripStyle.HOVER -> 6f; GripStyle.HELD -> 8f }
+    paint.strokeWidth = when (style) { GripStyle.IDLE -> 6f; GripStyle.HOVER -> 8f; GripStyle.HELD -> 10f }
     canvas.drawPath(path, paint)
 }
 

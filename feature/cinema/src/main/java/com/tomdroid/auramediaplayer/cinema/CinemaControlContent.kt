@@ -2,6 +2,9 @@ package com.tomdroid.auramediaplayer.cinema
 
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
@@ -17,7 +20,6 @@ import com.tomdroid.auramediaplayer.cinema.CinemaMessage.Event
 import com.tomdroid.auramediaplayer.cinema.CinemaMessage.Intent
 import com.tomdroid.auramediaplayer.cinema.depth.DepthVideoStatus
 import com.tomdroid.auramediaplayer.playback.LocalPlayback
-import com.tomdroid.auramediaplayer.playerui.PlaybackButton
 import com.tomdroid.auramediaplayer.playerui.R as PlayerR
 import com.tomdroid.auramediaplayer.playerui.RecentVideos
 import com.tomdroid.auramediaplayer.playerui.SeekBar
@@ -112,10 +114,17 @@ internal fun CinemaControlContent(
                     showing3d = controls.showing3d,
                     onToggleDepth = toggleDepth.takeIf { controls.canToggleDepth },
                     seekBar = { SeekBar(playback, it, largeTarget = true) },
-                    playButton = { PlaybackButton(playback) },
+                    playButton = {
+                        val label = when {
+                            playback.ended -> PlayerR.string.replay
+                            playback.wantsToPlay -> PlayerR.string.pause
+                            else -> PlayerR.string.play
+                        }
+                        CinemaTransportButton(stringResource(label), playback.error == null, playback::togglePlayback)
+                    },
                     skips = {
-                        TextButton(enabled = playback.seekable, onClick = { playback.seekTo(playback.audioPosition - 10000) }) { Text("−10 s") }
-                        TextButton(enabled = playback.seekable, onClick = { playback.seekTo(playback.audioPosition + 10000) }) { Text("+10 s") }
+                        CinemaTransportButton("−10 s", playback.seekable) { playback.seekTo(playback.audioPosition - 10000) }
+                        CinemaTransportButton("+10 s", playback.seekable) { playback.seekTo(playback.audioPosition + 10000) }
                     },
                 )
                 com.tomdroid.auramediaplayer.playerui.UpcomingEpisode(playback)
@@ -198,4 +207,11 @@ internal fun CinemaControlContent(
 @Composable
 private fun WristRotationPermission(requestHands: () -> Unit) {
     TextButton(onClick = requestHands) { Text(stringResource(R.string.enable_hands)) }
+}
+
+@Composable
+internal fun CinemaTransportButton(label: String, enabled: Boolean, onClick: () -> Unit) {
+    FilledTonalButton(onClick, Modifier.size(84.dp, 72.dp), enabled = enabled, contentPadding = PaddingValues(4.dp)) {
+        Text(label, style = MaterialTheme.typography.titleMedium)
+    }
 }

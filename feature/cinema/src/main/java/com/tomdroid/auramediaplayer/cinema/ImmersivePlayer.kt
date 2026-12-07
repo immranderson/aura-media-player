@@ -107,9 +107,9 @@ fun ImmersivePlayer(
         val roomSetups: RoomSetupViewModel = viewModel()
         val barHeight = when {
             expanded -> 480.dp
-            playback.nextEpisode != null && !playback.nextDismissed && playback.duration - playback.position in 0..20000 -> 320.dp
-            permissions.handsAllowed && status == null -> 220.dp
-            else -> 272.dp
+            playback.nextEpisode != null && !playback.nextDismissed && playback.duration - playback.position in 0..20000 -> CINEMA_BAR_HEIGHT + 104.dp
+            permissions.handsAllowed && status == null -> CINEMA_BAR_HEIGHT
+            else -> CINEMA_BAR_HEIGHT + 56.dp
         }
         VideoControlPanel(screen, 620.dp, barHeight, expanded, { controlPanelReady = it }) {
             CinemaControlContent(

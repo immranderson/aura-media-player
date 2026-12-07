@@ -188,6 +188,62 @@ class EdgeHandleInstrumentedTest {
                         assertTrue("Play/Pause owns the whole pinch and clicks once", playTaps == 1)
                         assertTrue("Pressing Play/Pause must never move the movie", Pose.distance(screen.pose(), beforeTap) < .001f)
                         val button = checkNotNull(screen.centerButton)
+                        val fullToolbar = screen.attachControls(android.view.View(activity), androidx.xr.runtime.math.IntSize2d(620, 272))
+                        val dock = fullToolbar.getPose(androidx.xr.scenecore.Space.ACTIVITY)
+                        val dockScale = fullToolbar.getScale(androidx.xr.scenecore.Space.ACTIVITY)
+                        val original = screen.pose()
+                        screen.placeAt(Pose(original.translation + Vector3(0f, 0f, -4f), original.rotation))
+                        screen.bend(40)
+                        assertTrue("Moving a movie four metres away leaves the toolbar nearby",
+                            Pose.distance(dock, fullToolbar.getPose(androidx.xr.scenecore.Space.ACTIVITY)) < .001f)
+                        assertEquals(dockScale, fullToolbar.getScale(androidx.xr.scenecore.Space.ACTIVITY), .001f)
+                        screen.placeAt(original)
+                        screen.bend(95)
+                        screen.bendVertically(35)
+                        val bodyAim = screen.pose().transformPoint(Vector3(.24f, .12f, 0f))
+                        val wrongGrip = GrabRegion.UPPER_RIGHT
+                        val jointTip = screen.pose().transformPoint(checkNotNull(screen.localContact(Vector3.Zero, Vector3.Zero, wrongGrip))) * .3f
+                        delay(160)
+                        screen.updateHandCursor(Vector3.Zero, jointTip, null, .05f, null)
+                        assertEquals("The joint-only fallback initially highlights the corner", wrongGrip,
+                            screen.highlightedHandle(InputEvent.Pointer.LEFT))
+                        input(InputEvent.Source.GAZE_AND_GESTURE, InputEvent.Pointer.DEFAULT, InputEvent.Action.HOVER_MOVE, bodyAim)
+                        screen.updateHandCursor(Vector3.Zero, jointTip, null, .05f, null)
+                        assertTrue("A joint ray cannot light a corner behind the default system pointer",
+                            screen.highlightedHandle(InputEvent.Pointer.LEFT) == null && screen.highlightedHandle(InputEvent.Pointer.DEFAULT) == null)
+                        input(InputEvent.Source.GAZE_AND_GESTURE, InputEvent.Pointer.DEFAULT, InputEvent.Action.HOVER_EXIT, bodyAim)
+                        for ((pointer, side) in listOf(InputEvent.Pointer.LEFT to PalmSide.LEFT, InputEvent.Pointer.RIGHT to PalmSide.RIGHT)) {
+                            val base = screen.pose()
+                            val playAim = button.getPose(androidx.xr.scenecore.Space.ACTIVITY).translation
+                            val closeRay = base.transformPoint(Vector3(.22f, .10f, 0f))
+                            input(InputEvent.Source.HANDS, pointer, InputEvent.Action.HOVER_MOVE, playAim)
+                            val count = playTaps
+                            input(InputEvent.Source.HANDS, pointer, InputEvent.Action.DOWN, closeRay)
+                            input(InputEvent.Source.HANDS, pointer, InputEvent.Action.UP, closeRay)
+                            assertEquals("Highlighted play owns $side on a curved movie", count + 1, playTaps)
+                            input(InputEvent.Source.HANDS, pointer, InputEvent.Action.HOVER_EXIT, playAim)
+                            val grip = if (side == PalmSide.LEFT) GrabRegion.UPPER_LEFT else GrabRegion.UPPER_RIGHT
+                            val cornerAim = base.transformPoint(checkNotNull(screen.localContact(Vector3.Zero, Vector3.Zero, grip)))
+                            input(InputEvent.Source.GAZE_AND_GESTURE, pointer, InputEvent.Action.HOVER_MOVE, cornerAim)
+                            val initialScale = screen.scale
+                            val drift = cornerAim + base.transformVector(Vector3(0f, -.09f, 0f))
+                            input(InputEvent.Source.GAZE_AND_GESTURE, pointer, InputEvent.Action.DOWN, drift)
+                            assertEquals("Highlighted corner owns $side", grip, screen.nativePinch(side)?.region)
+                            val outward = base.transformVector(Vector3(if (side == PalmSide.LEFT) -.30f else .30f, .16f, 0f))
+                            repeat(16) {
+                                delay(12)
+                                input(InputEvent.Source.GAZE_AND_GESTURE, pointer, InputEvent.Action.MOVE, drift + outward)
+                            }
+                            input(InputEvent.Source.GAZE_AND_GESTURE, pointer, InputEvent.Action.UP, drift + outward)
+                            assertTrue("Corner drag increases scale for $side", screen.scale > initialScale)
+                            input(InputEvent.Source.GAZE_AND_GESTURE, pointer, InputEvent.Action.HOVER_EXIT, drift)
+                            screen.resize(initialScale)
+                            screen.placeAt(base)
+                        }
+                        screen.bend(0)
+                        screen.bendVertically(0)
+                        screen.detachControls(fullToolbar)
+                        playTaps = 1
                         val transparent = button.getPose(androidx.xr.scenecore.Space.ACTIVITY)
                             .transformPoint(Vector3(.44f, .44f, 0f) * button.getScale(androidx.xr.scenecore.Space.ACTIVITY))
                         val buttonMiss = InputEvent.HitInfo(button, transparent, Matrix4.Identity)

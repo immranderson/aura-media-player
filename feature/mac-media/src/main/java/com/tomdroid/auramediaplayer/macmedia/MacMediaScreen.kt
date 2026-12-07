@@ -26,11 +26,13 @@ internal fun MacMediaScreen(
     onIntent: (MacMediaIntent) -> Unit,
     onItem: (MacItem) -> Unit,
     downloads: List<SavedMovie> = emptyList(),
-    downloadStatus: String? = null,
+    transfers: List<DownloadEntry> = emptyList(),
+    onRetry: (SavedMovie) -> Unit = {},
     onSave: (MacItem) -> Unit = {},
     onRemove: (SavedMovie) -> Unit = {},
     onSaved: (SavedMovie) -> Unit = {},
     isSaved: (MacItem) -> Boolean = { false },
+    uriFor: (MacItem) -> String? = { null },
 ) {
     Surface(Modifier.fillMaxSize()) {
         Column(Modifier.safeDrawingPadding().padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -39,11 +41,23 @@ internal fun MacMediaScreen(
                 TextButton(onClick = onBack) { Text(if (state.canGoUp) "Up" else "Back") }
             }
             var offline by remember { mutableStateOf(false) }
-            FilterChip(selected = offline, onClick = { offline = !offline }, label = { Text("On Aura · ${downloads.size}") })
-            downloadStatus?.let { Text(it) }
+            FilterChip(selected = offline, onClick = { offline = !offline }, label = { Text("On Aura · ${downloads.size}" + if (transfers.isEmpty()) "" else " · ${transfers.size} transfers") })
+
             if (offline) {
-                if (downloads.isEmpty()) Text("Choose Save on a movie in a shared Mac folder.")
+                if (downloads.isEmpty() && transfers.isEmpty()) Text("Choose Save on a movie in a shared Mac folder.")
                 LazyColumn {
+                    items(transfers, key = { "transfer:" + it.movie.uri }) { row ->
+                        Column {
+                            Text(row.movie.title, style = MaterialTheme.typography.titleMedium)
+                            val remaining = if (row.total >= 0) " · ${((row.total - row.bytes).coerceAtLeast(0) + 1048575) / 1048576} MiB left" else ""
+                            Text("${row.phase.name} · ${row.bytes / 1048576} MiB saved$remaining")
+                            row.error?.let { Text(it) }
+                            Row {
+                                if (row.phase == DownloadPhase.Waiting) TextButton(onClick = { onRetry(row.movie) }) { Text("Retry") }
+                                TextButton(onClick = { onRemove(row.movie) }) { Text("Remove") }
+                            }
+                        }
+                    }
                     items(downloads, key = { it.uri }) { movie ->
                         Row {
                             TextButton(modifier = Modifier.weight(1f), onClick = { onSaved(movie) }) { Text(movie.title) }
@@ -59,7 +73,7 @@ internal fun MacMediaScreen(
             if (state.mac == null) {
                 PairingContent(state, nearby, localAccess, scanning, onFindMacs, onScan, onIntent)
             } else {
-                SharedFolderContent(state, showEmpty = message == null, onIntent, onItem, onSave, isSaved)
+                SharedFolderContent(state, showEmpty = message == null, onIntent, onItem, onSave, isSaved, { item -> transfers.firstOrNull { it.movie.uri == uriFor(item) } }, onRetry)
             }
         }
     }
@@ -119,6 +133,8 @@ private fun SharedFolderContent(
     onItem: (MacItem) -> Unit,
     onSave: (MacItem) -> Unit,
     isSaved: (MacItem) -> Boolean,
+    transferFor: (MacItem) -> DownloadEntry?,
+    onRetry: (SavedMovie) -> Unit,
 ) {
     Text(state.mac.orEmpty(), style = MaterialTheme.typography.titleMedium)
     Text((listOfNotNull(state.folder) + state.path).joinToString(" / "))
@@ -141,8 +157,17 @@ private fun SharedFolderContent(
             if (item.kind == MacItemKind.VIDEO) {
                 val saved = isSaved(item)
                 val size = if (item.bytes >= 0) " · ${(item.bytes + 1048575) / 1048576} MiB" else ""
-                TextButton(enabled = !saved && !state.busy, onClick = { onSave(item) }) {
-                    Text(if (saved) "On Aura" else "Save$size")
+                val transfer = transferFor(item)
+                TextButton(enabled = !saved && !state.busy && (transfer == null || transfer.phase == DownloadPhase.Waiting),
+                    onClick = { if (transfer == null) onSave(item) else onRetry(transfer.movie) }) {
+                    Text(when {
+                        saved -> "On Aura"
+                        transfer == null -> "Save$size"
+                        transfer.phase == DownloadPhase.Waiting -> "Retry"
+                        transfer.phase == DownloadPhase.Saving && transfer.total > 0 ->
+                            "${(transfer.bytes * 100.0 / transfer.total).toInt()}%"
+                        else -> transfer.phase.name
+                    })
                 }
             }
             }

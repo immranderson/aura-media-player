@@ -116,3 +116,11 @@ internal class LaunchPlacement {
         return now - since >= 220L || now - first >= 850L
     }
 }
+
+/** Capture a level, viewer-relative panel once per reveal. Moving the movie or turning
+ * the head during a scrub cannot displace a control under a held finger. */
+internal fun playbackDockPose(head: Pose, panelHeight: Float, expanded: Boolean): Pose {
+    val frame = Pose(head.translation, centeredCinemaPose(head).rotation)
+    val y = if (expanded) -.08f else -.12f - panelHeight * .5f
+    return frame compose Pose(Vector3(0f, y, -1.05f))
+}
